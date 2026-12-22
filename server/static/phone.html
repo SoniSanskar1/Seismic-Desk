@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Seismic Desk — Mobile Web Sensor</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      background: #090e17;
+      color: #e5edf8;
+      margin: 0;
+      padding: 20px;
+      display: flex;
+      justify-content: center;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: #111827;
+      border: 1px solid #1f2b3e;
+      border-radius: 16px;
+      padding: 20px;
+    }
+    h1 { font-size: 1.3rem; margin: 0 0 6px; }
+    p { font-size: 0.88rem; color: #8a9bb5; line-height: 1.45; }
+    .status {
+      margin: 14px 0;
+      padding: 12px;
+      border-radius: 10px;
+      background: #0b1220;
+      border: 1px solid #22324d;
+      font-family: monospace;
+      font-size: 0.85rem;
+    }
+    .warn {
+      border-color: #92400e;
+      background: #271a0c;
+      color: #fcd34d;
+    }
+    button {
+      width: 100%;
+      padding: 14px;
+      font-size: 1rem;
+      font-weight: 700;
+      border-radius: 12px;
+      border: none;
+      background: #10b981;
+      color: #062118;
+      cursor: pointer;
+    }
+    button.stop { background: #ef4444; color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Seismic Desk — Web Sensor</h1>
+    <p>Optional browser-based sensor streamer (works over <code>localhost</code> via USB <code>adb reverse</code> or HTTPS). For plain Wi-Fi at full native speed, use the <strong>Sensor Logger</strong> Android app.</p>
+
+    <div id="secureWarn" class="status warn" style="display:none;">
+      Chrome blocks motion sensors on plain <code>http://</code> LAN IPs. Use the <strong>Sensor Logger</strong> app pointing to <code>/api/sensor-logger</code> instead!
+    </div>
+
+    <div id="statusBox" class="status">Status: Idle</div>
+    <button id="btnStart">Start Streaming Sensors</button>
+  </div>
+
+  <script>
+    const statusBox = document.getElementById("statusBox");
+    const secureWarn = document.getElementById("secureWarn");
+    const btnStart = document.getElementById("btnStart");
+
+    if (!window.isSecureContext) {
+      secureWarn.style.display = "block";
+    }
+
+    let ws = null;
+    let streaming = false;
+    let count = 0;
+
+    function onMotion(e) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const a = e.accelerationIncludingGravity || e.acceleration;
+      const r = e.rotationRate || {};
+      if (!a || (a.x === null && a.y === null && a.z === null)) return;
+
+      const deg2rad = Math.PI / 180;
+      ws.send(JSON.stringify({
+        ts: Date.now(),
+        ax: a.x || 0,
+        ay: a.y || 0,
+        az: a.z || 9.81,
+        gx: (r.alpha || 0) * deg2rad,
+        gy: (r.beta || 0) * deg2rad,
+        gz: (r.gamma || 0) * deg2rad,
+        source: "redmi-web-browser"
+      }));
+      count += 1;
+      if (count % 15 === 0) {
+        statusBox.textContent = `Streaming! Sent ${count} frames\nax=${(a.x||0).toFixed(2)} ay=${(a.y||0).toFixed(2)} az=${(a.z||0).toFixed(2)}`;
+      }
+    }
+
+    function stopStream() {
+      streaming = false;
+      window.removeEventListener("devicemotion", onMotion);
+      if (ws) ws.close();
+      ws = null;
+      btnStart.textContent = "Start Streaming Sensors";
+      btnStart.classList.remove("stop");
+      statusBox.textContent = "Status: Stopped";
+    }
+
+    btnStart.addEventListener("click", () => {
+      if (streaming) {
+        stopStream();
+        return;
+      }
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      ws = new WebSocket(`${proto}://${location.host}/ws/sensor`);
+      ws.onopen = () => {
+        streaming = true;
+        count = 0;
+        window.addEventListener("devicemotion", onMotion);
+        btnStart.textContent = "Stop Streaming";
+        btnStart.classList.add("stop");
+        statusBox.textContent = "Connected! Waiting for motion events…";
+      };
+      ws.onerror = () => {
+        statusBox.textContent = "WebSocket error — check Wi-Fi & server.";
+      };
+      ws.onclose = () => {
+        if (streaming) stopStream();
+      };
+    });
+  </script>
+</body>
+</html>
