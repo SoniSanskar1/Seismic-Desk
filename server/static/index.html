@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Seismic Desk — 60-Second Desk Calibration (ML)</title>
-  <link rel="stylesheet" href="/static/style.css?v=5.0" />
+  <link rel="stylesheet" href="/static/style.css?v=5.1" />
 </head>
 <body>
   <div class="app-shell">
@@ -212,28 +212,28 @@
             <div class="slider-card">
               <div class="slider-top">
                 <label for="sliderThreshold">Impact Threshold</label>
-                <span id="valThreshold">1.35 m/s²</span>
+                <span id="valThreshold">0.60 m/s²</span>
               </div>
-              <input type="range" id="sliderThreshold" min="0.3" max="5.0" step="0.05" value="1.35" />
-              <span class="slider-hint">Lower to ~0.9 for far-edge taps; raise if keyboard shakes phone.</span>
+              <input type="range" id="sliderThreshold" min="0.25" max="4.0" step="0.05" value="0.60" />
+              <span class="slider-hint">Light taps work around 0.45–0.70; raise if keyboard triggers.</span>
             </div>
 
             <div class="slider-card">
               <div class="slider-top">
                 <label for="sliderCrest">Sharpness (Crest)</label>
-                <span id="valCrest">1.75×</span>
+                <span id="valCrest">1.70×</span>
               </div>
-              <input type="range" id="sliderCrest" min="1.1" max="3.2" step="0.05" value="1.75" />
-              <span class="slider-hint">Peak / RMS ratio. Sharp knocks score 2.2–4.5×; hums &lt; 1.6×.</span>
+              <input type="range" id="sliderCrest" min="1.1" max="3.2" step="0.05" value="1.70" />
+              <span class="slider-hint">Peak / RMS ratio. Sharp taps score 2.0–4.5×; hums &lt; 1.6×.</span>
             </div>
 
             <div class="slider-card">
               <div class="slider-top">
                 <label for="sliderZRatio">Vertical Z-Ratio</label>
-                <span id="valZRatio">0.90×</span>
+                <span id="valZRatio">0.30×</span>
               </div>
-              <input type="range" id="sliderZRatio" min="0.0" max="3.0" step="0.05" value="0.90" />
-              <span class="slider-hint">Rejects sideways keyboard waves while keeping desk knocks.</span>
+              <input type="range" id="sliderZRatio" min="0.0" max="2.5" step="0.05" value="0.30" />
+              <span class="slider-hint">Keep low (0.2–0.5×) for light Left/Right side taps.</span>
             </div>
           </div>
         </div>
@@ -335,6 +335,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=5.0"></script>
+  <script src="/static/app.js?v=5.1"></script>
 </body>
 </html>

@@ -29,17 +29,17 @@ from server.features import AudioRingBuffer, extract_fingerprint
 class DSPConfig:
     """User-tunable DSP thresholds (adjustable live from the dashboard)."""
 
-    threshold: float = 1.35         # Balanced default: catches far taps cleanly while resisting noise
-    min_crest: float = 1.75         # Min peak/RMS sharpness ratio (rejects continuous hums)
+    threshold: float = 0.60         # Light-touch default: ~7x above resting desk noise (~0.08)
+    min_crest: float = 1.70         # Min peak/RMS sharpness ratio (rejects continuous hums)
     max_gyro_peak: float = 1.20     # Max rotation speed (rad/s); real knocks are <0.6, hand-moves >1.2
     handling_gyro: float = 0.70     # Any gyro above this marks phone as "being handled"
     settle_ms: float = 1500.0       # Quiet lock after phone is moved/placed back down
-    min_z_ratio: float = 0.90       # Vertical Z vs horizontal XY ratio for soft/medium hits
+    min_z_ratio: float = 0.30       # Allows far Left/Right side taps (which carry more X energy)
     pre_ms: float = 50.0            # History kept BEFORE trigger instant
     post_ms: float = 200.0          # Ringing captured AFTER trigger instant (total = 250 ms)
-    cooldown_ms: float = 280.0      # Refractory period after capture so 1 knock = 1 event
+    cooldown_ms: float = 260.0      # Refractory period after capture so 1 knock = 1 event
     ema_alpha: float = 0.03         # Slow baseline tracking rate (high-pass gravity/drift filter)
-    snr_multiplier: float = 4.0     # Trigger must also beat (noise_floor * snr_multiplier)
+    snr_multiplier: float = 4.2     # Trigger must also beat (noise_floor * snr_multiplier)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -123,7 +123,7 @@ class ImpactDetector:
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         """Safely update tunable DSP parameters from the dashboard sliders."""
         if "threshold" in updates:
-            self.config.threshold = float(np.clip(float(updates["threshold"]), 0.3, 10.0))
+            self.config.threshold = float(np.clip(float(updates["threshold"]), 0.25, 10.0))
         if "min_crest" in updates:
             self.config.min_crest = float(np.clip(float(updates["min_crest"]), 1.0, 4.5))
         if "max_gyro_peak" in updates:
@@ -274,13 +274,13 @@ class ImpactDetector:
 
         duration_ms = float(samples[-1].t_ms - samples[0].t_ms) if len(samples) > 1 else 0.0
 
-        # Track rapid cadence of soft hits (< 3.2 m/s^2) to catch mechanical keyboard typing bursts
+        # Track rapid cadence of very soft hits (< 1.8 m/s^2) to catch rapid keyboard typing bursts
         is_typing_burst = False
-        if peak_mag < 3.2:
+        if peak_mag < 1.8:
             self._recent_soft_hits.append(now_ms)
-            while self._recent_soft_hits and (now_ms - self._recent_soft_hits[0]) > 1400.0:
+            while self._recent_soft_hits and (now_ms - self._recent_soft_hits[0]) > 1100.0:
                 self._recent_soft_hits.popleft()
-            if len(self._recent_soft_hits) >= 3:
+            if len(self._recent_soft_hits) >= 4:
                 is_typing_burst = True
 
         # Noise Filter Decision Rules
@@ -299,12 +299,12 @@ class ImpactDetector:
         elif crest_factor < self.config.min_crest:
             accepted = False
             reason = f"Low sharpness / continuous noise (crest {crest_factor:.2f})"
-        elif z_dominance < self.config.min_z_ratio and peak_mag < 4.0:
+        elif z_dominance < self.config.min_z_ratio and peak_mag < 2.2:
             accepted = False
-            reason = f"Keyboard / horizontal tap (Z-ratio {z_dominance:.2f} < {self.config.min_z_ratio:.2f})"
+            reason = f"Horizontal bump / non-tap (Z-ratio {z_dominance:.2f} < {self.config.min_z_ratio:.2f})"
         elif is_typing_burst:
             accepted = False
-            reason = f"Rapid typing burst ({len(self._recent_soft_hits)} soft hits in 1.4s)"
+            reason = f"Rapid typing burst ({len(self._recent_soft_hits)} soft hits in 1.1s)"
 
         if accepted:
             self.accepted_count += 1

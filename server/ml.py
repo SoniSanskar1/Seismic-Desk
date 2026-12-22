@@ -248,12 +248,14 @@ class DeskClassifier:
         }
 
         confident = best_conf >= CONFIDENCE_THRESHOLD
+        ignored = confident and any(tok in best_label.lower() for tok in ("noise", "typing", "ignore"))
         return {
             "label": best_label if confident else "uncertain",
             "raw_label": best_label,
             "confidence": round(best_conf, 3),
             "confident": confident,
-            "zone": infer_zone(best_label) if confident else "center",
+            "ignored": ignored,
+            "zone": infer_zone(best_label) if (confident and not ignored) else "center",
             "probabilities": prob_map,
         }
 

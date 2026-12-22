@@ -800,12 +800,18 @@ function handleImpactEvent(ev, isReplay = false) {
       if (!isReplay) triggerDeskRipple(rec.label.includes("left") ? "left" : rec.label.includes("right") ? "right" : "center");
     } else if (pred) {
       const pct = Math.round(pred.confidence * 100);
-      metricEvent.textContent = pred.confident
-        ? `${prettyLabel(pred.label)} (${pct}%)`
-        : `Uncertain (${pct}%)`;
-      metricEvent.classList.add("valid");
-      renderPrediction(pred);
-      if (!isReplay && pred.confident) triggerDeskRipple(pred.zone);
+      if (pred.ignored) {
+        metricEvent.textContent = `Ignored (${prettyLabel(pred.label)})`;
+        metricEvent.classList.add("rejected");
+        renderPrediction(pred);
+      } else {
+        metricEvent.textContent = pred.confident
+          ? `${prettyLabel(pred.label)} (${pct}%)`
+          : `Uncertain (${pct}%)`;
+        metricEvent.classList.add("valid");
+        renderPrediction(pred);
+        if (!isReplay && pred.confident) triggerDeskRipple(pred.zone);
+      }
     } else {
       metricEvent.textContent = f
         ? `VALID • ${f.dominant_freq_hz.toFixed(0)} Hz`
