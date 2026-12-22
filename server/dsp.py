@@ -37,7 +37,7 @@ class DSPConfig:
     min_z_ratio: float = 0.30       # Allows far Left/Right side taps (which carry more X energy)
     pre_ms: float = 50.0            # History kept BEFORE trigger instant
     post_ms: float = 200.0          # Ringing captured AFTER trigger instant (total = 250 ms)
-    cooldown_ms: float = 260.0      # Refractory period after capture so 1 knock = 1 event
+    cooldown_ms: float = 80.0       # Short post-window guard: blocks echoes, allows fast 2x knocks!
     ema_alpha: float = 0.03         # Slow baseline tracking rate (high-pass gravity/drift filter)
     snr_multiplier: float = 4.2     # Trigger must also beat (noise_floor * snr_multiplier)
 

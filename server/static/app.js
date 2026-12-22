@@ -119,6 +119,11 @@ const topFeaturesPills = document.getElementById("topFeaturesPills");
 const deskHint = document.getElementById("deskHint");
 const predictionPill = document.getElementById("predictionPill");
 const probBars = document.getElementById("probBars");
+const dkCheckboxes = [
+  document.getElementById("chkDkLeft"),
+  document.getElementById("chkDkCenter"),
+  document.getElementById("chkDkRight"),
+];
 
 const TARGET_SAMPLES = 10;
 const LABEL_DISPLAY = {
@@ -515,6 +520,11 @@ function renderMlState(ml) {
   if (ml.model_type) {
     selectModelType.value = ml.model_type;
   }
+  if (Array.isArray(ml.double_knock_labels)) {
+    dkCheckboxes.forEach((cb) => {
+      if (cb) cb.checked = ml.double_knock_labels.includes(cb.value);
+    });
+  }
 
   // Top learned features strip
   if (ml.top_features && ml.top_features.length) {
@@ -530,12 +540,19 @@ function renderMlState(ml) {
 function renderPrediction(pred) {
   if (!pred) return;
   const pct = Math.round((pred.confidence || 0) * 100);
-  if (pred.confident) {
-    predictionPill.textContent = `${prettyLabel(pred.label).toUpperCase()} • ${pct}%`;
+  predictionPill.classList.remove("confident", "armed");
+
+  if (pred.ignored) {
+    predictionPill.textContent = `Ignored (${prettyLabel(pred.label)} ${pct}%)`;
+  } else if (pred.gesture_state === "armed") {
+    predictionPill.textContent = `${prettyLabel(pred.label).toUpperCase()} (1/2) — Knock again…`;
+    predictionPill.classList.add("armed");
+  } else if (pred.triggered) {
+    const tag = pred.combo_count >= 2 ? " 2×" : "";
+    predictionPill.textContent = `${prettyLabel(pred.label).toUpperCase()}${tag} • ${pct}%`;
     predictionPill.classList.add("confident");
   } else {
     predictionPill.textContent = `Uncertain (${prettyLabel(pred.raw_label)} ${pct}%)`;
-    predictionPill.classList.remove("confident");
   }
 
   const entries = Object.entries(pred.probabilities || {});
@@ -590,6 +607,14 @@ btnResetMl.addEventListener("click", () => {
   if (confirm("Clear all recorded desk samples and reset the trained model?")) {
     mlPost("/api/ml/sample/clear", { all: true });
   }
+});
+
+dkCheckboxes.forEach((cb) => {
+  if (!cb) return;
+  cb.addEventListener("change", () => {
+    const selected = dkCheckboxes.filter((el) => el && el.checked).map((el) => el.value);
+    mlPost("/api/ml/gestures", { double_knock_labels: selected });
+  });
 });
 
 // Trigger desk ripple on a verified desk impact
@@ -804,13 +829,20 @@ function handleImpactEvent(ev, isReplay = false) {
         metricEvent.textContent = `Ignored (${prettyLabel(pred.label)})`;
         metricEvent.classList.add("rejected");
         renderPrediction(pred);
-      } else {
-        metricEvent.textContent = pred.confident
-          ? `${prettyLabel(pred.label)} (${pct}%)`
-          : `Uncertain (${pct}%)`;
+      } else if (pred.gesture_state === "armed") {
+        metricEvent.textContent = `${prettyLabel(pred.label)} 1/2 (Armed)`;
+        metricEvent.classList.add("rejected");
+        renderPrediction(pred);
+      } else if (pred.triggered) {
+        const tag = pred.combo_count >= 2 ? " 2×" : "";
+        metricEvent.textContent = `${prettyLabel(pred.label)}${tag} (${pct}%)`;
         metricEvent.classList.add("valid");
         renderPrediction(pred);
-        if (!isReplay && pred.confident) triggerDeskRipple(pred.zone);
+        if (!isReplay) triggerDeskRipple(pred.zone);
+      } else {
+        metricEvent.textContent = `Uncertain (${pct}%)`;
+        metricEvent.classList.add("rejected");
+        renderPrediction(pred);
       }
     } else {
       metricEvent.textContent = f
@@ -831,7 +863,8 @@ function handleImpactEvent(ev, isReplay = false) {
   const freqNote = f ? `FFT: ${f.dominant_freq_hz.toFixed(1)} Hz (ctr ${f.spectral_centroid_hz.toFixed(1)})` : "";
   let badgeText = ev.accepted ? "VALID IMPACT" : "REJECTED";
   if (rec) badgeText = `RECORDED → ${prettyLabel(rec.label).toUpperCase()} #${rec.count}`;
-  else if (pred && pred.confident) badgeText = `${prettyLabel(pred.label).toUpperCase()} • ${Math.round(pred.confidence * 100)}%`;
+  else if (pred && pred.gesture_state === "armed") badgeText = `${prettyLabel(pred.label).toUpperCase()} 1/2 (WAIT 2ND KNOCK)`;
+  else if (pred && pred.triggered) badgeText = `${prettyLabel(pred.label).toUpperCase()}${pred.combo_count >= 2 ? " 2×" : ""} • ${Math.round(pred.confidence * 100)}%`;
 
   const item = document.createElement("div");
   item.className = `event-item ${ev.accepted ? "valid" : "rejected"}`;

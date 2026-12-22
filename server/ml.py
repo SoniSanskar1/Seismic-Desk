@@ -56,6 +56,11 @@ class DeskClassifier:
         self.top_features: list[dict[str, Any]] = []
         self.last_trained_at: int | None = None
 
+        # Gesture gate: require 2 knocks within 1.2s for selected labels (prevents wrist-rest triggers!)
+        self.double_knock_labels: set[str] = {"center"}
+        self.double_knock_window_ms: float = 1200.0
+        self._pending_knocks: dict[str, float] = {}
+
         self._load_if_exists()
 
     @property
@@ -231,8 +236,13 @@ class DeskClassifier:
         self._save()
         return self.status()
 
+    def set_double_knock_labels(self, labels: list[str]) -> list[str]:
+        self.double_knock_labels = {str(lbl).strip().lower() for lbl in labels if str(lbl).strip()}
+        self._pending_knocks.clear()
+        return sorted(self.double_knock_labels)
+
     def predict(self, vector: list[float]) -> dict[str, Any] | None:
-        """Predict the desk zone/object and per-class confidence in < 2 ms."""
+        """Predict the desk zone/object in < 2 ms and apply the Double-Knock gesture gate."""
         if not self.is_trained or self.pipeline is None:
             return None
 
@@ -249,12 +259,40 @@ class DeskClassifier:
 
         confident = best_conf >= CONFIDENCE_THRESHOLD
         ignored = confident and any(tok in best_label.lower() for tok in ("noise", "typing", "ignore"))
+
+        # Apply Double-Knock gate (e.g. Center requires >=2 knocks within 1.2s so wrist rests don't fire)
+        now_ms = time.monotonic() * 1000.0
+        requires_double = confident and (not ignored) and (best_label in self.double_knock_labels)
+        triggered = confident and (not ignored)
+        combo_count = 1
+        required_count = 2 if requires_double else 1
+        gesture_state = "triggered" if triggered else ("ignored" if ignored else "uncertain")
+
+        if requires_double:
+            prev_ms = self._pending_knocks.get(best_label)
+            if prev_ms is not None and (now_ms - prev_ms) <= self.double_knock_window_ms:
+                # Second knock arrived in time -> FIRE!
+                del self._pending_knocks[best_label]
+                triggered = True
+                combo_count = 2
+                gesture_state = "double_knock_triggered"
+            else:
+                # First knock (could be wrist rest) -> arm and wait for a 2nd knock
+                self._pending_knocks[best_label] = now_ms
+                triggered = False
+                combo_count = 1
+                gesture_state = "armed"
+
         return {
             "label": best_label if confident else "uncertain",
             "raw_label": best_label,
             "confidence": round(best_conf, 3),
             "confident": confident,
             "ignored": ignored,
+            "triggered": triggered,
+            "combo_count": combo_count,
+            "required_count": required_count,
+            "gesture_state": gesture_state,
             "zone": infer_zone(best_label) if (confident and not ignored) else "center",
             "probabilities": prob_map,
         }
@@ -276,4 +314,6 @@ class DeskClassifier:
             "train_time_ms": self.train_time_ms,
             "top_features": self.top_features,
             "last_trained_at": self.last_trained_at,
+            "double_knock_labels": sorted(self.double_knock_labels),
+            "double_knock_window_ms": self.double_knock_window_ms,
         }

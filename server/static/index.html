@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Seismic Desk — 60-Second Desk Calibration (ML)</title>
-  <link rel="stylesheet" href="/static/style.css?v=5.1" />
+  <link rel="stylesheet" href="/static/style.css?v=5.2" />
 </head>
 <body>
   <div class="app-shell">
@@ -313,6 +313,14 @@
       <!-- Live Per-Class Confidence Bars -->
       <div class="prob-bars hidden" id="probBars"></div>
 
+      <!-- Double-Knock (2x) Accidental-Wrist-Rest Guard -->
+      <div class="gesture-bar">
+        <span class="gesture-label">Require Double-Knock (2× within 1.2s) to ignore wrist rests:</span>
+        <label class="gesture-check"><input type="checkbox" id="chkDkLeft" value="left" /> Left</label>
+        <label class="gesture-check"><input type="checkbox" id="chkDkCenter" value="center" checked /> Center</label>
+        <label class="gesture-check"><input type="checkbox" id="chkDkRight" value="right" /> Right</label>
+      </div>
+
       <div class="desk-surface" id="deskSurface">
         <div class="zone" id="zoneLeft">
           <span class="zone-title">LEFT ZONE</span>
@@ -335,6 +343,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=5.1"></script>
+  <script src="/static/app.js?v=5.2"></script>
 </body>
 </html>

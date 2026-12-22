@@ -478,6 +478,18 @@ async def ml_train(request: Request) -> dict[str, Any]:
     return {"ok": True, "ml": status}
 
 
+@app.post("/api/ml/gestures")
+async def ml_gestures(request: Request) -> dict[str, Any]:
+    """Configure which classes require a deliberate Double-Knock (2x) to trigger."""
+    body = await request.json()
+    labels = body.get("double_knock_labels", ["center"])
+    if not isinstance(labels, list):
+        return {"ok": False, "error": "Expected 'double_knock_labels' list"}
+    updated = hub.classifier.set_double_knock_labels(labels)
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "double_knock_labels": updated, "ml": hub.classifier.status()}
+
+
 @app.get("/api/dsp/config")
 async def get_dsp_config() -> dict[str, Any]:
     """Return current DSP detector configuration and live counters."""
