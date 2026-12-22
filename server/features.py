@@ -35,10 +35,15 @@ FEATURE_NAMES: list[str] = [
     "peak_y",
     "peak_z",
     "z_dominance",
-    # Directional energy ratios & initial wave polarity (Left vs Center vs Right clues!)
+    # Directional energy ratios & phase-invariant cross-correlations (true Left vs Right wave direction!)
     "energy_x_ratio",
     "energy_y_ratio",
     "energy_z_ratio",
+    "corr_xz",
+    "corr_yz",
+    "corr_xy",
+    "corr_gxz",
+    "corr_gyz",
     "initial_sign_x",
     "initial_sign_y",
     "initial_sign_z",
@@ -201,6 +206,23 @@ def extract_fingerprint(
     energy_y_ratio = ey / total_e
     energy_z_ratio = ez / total_e
 
+    # Phase- & force-invariant signed cross-correlations in [-1, +1]:
+    # When a wave travels Left->Right vs Right->Left, dx and tilt-gyro flip phase
+    # relative to vertical dz — unaffected by tap hardness or 10 ms sampling jitter!
+    def _corr(u: np.ndarray, v: np.ndarray) -> float:
+        u0 = u - np.mean(u)
+        v0 = v - np.mean(v)
+        denom = float(np.sqrt(np.sum(u0 * u0) * np.sum(v0 * v0)))
+        if denom < 1e-9:
+            return 0.0
+        return float(np.clip(np.sum(u0 * v0) / denom, -1.0, 1.0))
+
+    corr_xz = _corr(dx, dz)
+    corr_yz = _corr(dy, dz)
+    corr_xy = _corr(dx, dy)
+    corr_gxz = _corr(gx, dz)
+    corr_gyz = _corr(gy, dz)
+
     # Initial wave polarity right around the trigger spike (Left vs Right direction clue!)
     t0 = min(max(trigger_index, 0), n - 1)
     onset_slice_end = min(n, t0 + max(3, n // 5))
@@ -283,6 +305,11 @@ def extract_fingerprint(
         "energy_x_ratio": round(energy_x_ratio, 4),
         "energy_y_ratio": round(energy_y_ratio, 4),
         "energy_z_ratio": round(energy_z_ratio, 4),
+        "corr_xz": round(corr_xz, 4),
+        "corr_yz": round(corr_yz, 4),
+        "corr_xy": round(corr_xy, 4),
+        "corr_gxz": round(corr_gxz, 4),
+        "corr_gyz": round(corr_gyz, 4),
         "initial_sign_x": initial_sign_x,
         "initial_sign_y": initial_sign_y,
         "initial_sign_z": initial_sign_z,
