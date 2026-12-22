@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from server.dsp import ImpactDetector
+from server.features import AudioRingBuffer, FEATURE_NAMES
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 UDP_PORT = 5555
@@ -55,8 +56,9 @@ class SeismicHub:
         self._packet_times: deque[float] = deque()
         # Remember latest gyroscope reading so batched sensors stay aligned
         self.latest_gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
-        # Lesson 3: Real-time DSP Impact Detector & Noise Filter
-        self.detector = ImpactDetector()
+        # Synchronized Audio Ring Buffer + DSP Impact Detector & FFT Fingerprinter
+        self.audio_buffer = AudioRingBuffer()
+        self.detector = ImpactDetector(audio_buffer=self.audio_buffer)
 
     @property
     def sensor_connected(self) -> bool:
@@ -74,10 +76,13 @@ class SeismicHub:
 
     def status_payload(self) -> dict[str, Any]:
         active = self.sensor_connected
+        audio_active = self.audio_buffer.is_active
         return {
             "type": "status",
             "sensor_connected": active,
             "sensor_source": self.sensor_source if active else None,
+            "audio_active": audio_active,
+            "audio_source": self.audio_buffer.source if audio_active else None,
             "dashboards": len(self.dashboards),
             "sample_rate_hz": float(len(self._packet_times)) if active else 0.0,
             "dsp": self.detector.stats(),
@@ -346,7 +351,7 @@ async def lifespan(_app: FastAPI):
             udp_transport.close()
 
 
-app = FastAPI(title="Seismic Desk Server", version="0.3.1 (DSP Impact Detector)", lifespan=lifespan)
+app = FastAPI(title="Seismic Desk Server", version="0.4.0 (FFT Fingerprinting + Audio Fusion)", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -377,10 +382,17 @@ async def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "project": "Seismic Desk",
-        "lesson": 3,
+        "lesson": 4,
         "udp_port": UDP_PORT,
+        "feature_count": len(FEATURE_NAMES),
         **hub.status_payload(),
     }
+
+
+@app.get("/api/features/schema")
+async def features_schema() -> dict[str, Any]:
+    """Return the ordered list of 28 vibration + audio ML features extracted per impact."""
+    return {"count": len(FEATURE_NAMES), "features": FEATURE_NAMES}
 
 
 @app.get("/api/dsp/config")
@@ -530,6 +542,42 @@ async def sensor_socket(ws: WebSocket) -> None:
         hub._last_broadcast_connected = False
         hub.sensor_source = None
         hub._packet_times.clear()
+        await hub.broadcast(hub.status_payload())
+
+
+@app.websocket("/ws/audio")
+async def audio_socket(ws: WebSocket) -> None:
+    """
+    Real-time acoustic feature stream (Web Audio API mic today; Redmi dual-mic Kotlin app later).
+    Expects ~20 Hz JSON frames:
+      {"rms": 0.05, "centroid_hz": 1850, "low_ratio": 0.3, "mid_ratio": 0.5, "high_ratio": 0.2, "lr_diff": 0.0}
+    """
+    await ws.accept()
+    was_active = hub.audio_buffer.is_active
+    try:
+        while True:
+            raw_text = await ws.receive_text()
+            try:
+                pkt = json.loads(raw_text)
+            except json.JSONDecodeError:
+                continue
+
+            hub.audio_buffer.push(
+                rms=float(pkt.get("rms", 0.0)),
+                centroid_hz=float(pkt.get("centroid_hz", 0.0)),
+                low_ratio=float(pkt.get("low_ratio", 0.0)),
+                mid_ratio=float(pkt.get("mid_ratio", 0.0)),
+                high_ratio=float(pkt.get("high_ratio", 0.0)),
+                lr_diff=float(pkt.get("lr_diff", 0.0)),
+                source=str(pkt.get("source") or "browser-mic"),
+            )
+            if not was_active:
+                was_active = True
+                await hub.broadcast(hub.status_payload())
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.audio_buffer.last_packet_time = 0.0
         await hub.broadcast(hub.status_payload())
 
 

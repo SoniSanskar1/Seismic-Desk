@@ -399,23 +399,33 @@ h1 {
   display: block;
 }
 
-/* Energy bar */
+/* Energy & Audio bars */
+.meters-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .energy-bar-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-top: 12px;
 }
 
 .energy-label,
 .energy-readout {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--muted);
   font-family: "Cascadia Code", "Consolas", monospace;
 }
 
+.energy-label {
+  min-width: 108px;
+}
+
 .energy-readout {
-  min-width: 82px;
+  min-width: 88px;
   text-align: right;
 }
 
@@ -435,6 +445,10 @@ h1 {
   transition: width 0.06s linear;
 }
 
+.audio-fill {
+  background: linear-gradient(90deg, #38bdf8, #a855f7, #f472b6);
+}
+
 /* Lesson 3: DSP Inspector Panel */
 .dsp-counters {
   display: flex;
@@ -444,12 +458,24 @@ h1 {
 
 .dsp-grid {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
+  grid-template-columns: 1.45fr 1fr;
   gap: 16px;
 }
 
-@media (max-width: 880px) {
+@media (max-width: 920px) {
   .dsp-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dual-charts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 680px) {
+  .dual-charts {
     grid-template-columns: 1fr;
   }
 }
@@ -460,23 +486,28 @@ h1 {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 8px;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
+  gap: 8px;
 }
 
 .snapshot-title {
   font-weight: 600;
   color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .snapshot-meta {
   color: var(--muted);
   font-family: "Cascadia Code", "Consolas", monospace;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
+  flex-shrink: 0;
 }
 
 .snapshot-wrap {
   width: 100%;
-  height: 170px;
+  height: 155px;
   background: #070b13;
   border: 1px solid #1b2638;
   border-radius: 10px;
@@ -484,10 +515,53 @@ h1 {
   margin-bottom: 12px;
 }
 
-#snapshotCanvas {
+#snapshotCanvas,
+#fftCanvas {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+/* 6-tile Fingerprint summary strip */
+.fp-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 600px) {
+  .fp-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.fp-cell {
+  background: #0b1220;
+  border: 1px solid #1c2a42;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fp-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+}
+
+.fp-val {
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--accent-x);
+}
+
+.accent-audio {
+  color: #c084fc;
 }
 
 .sliders-grid {
@@ -543,7 +617,7 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 295px;
+  max-height: 410px;
   overflow-y: auto;
 }
 

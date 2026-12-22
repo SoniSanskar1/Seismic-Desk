@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Seismic Desk — DSP Impact Detector (Lesson 3)</title>
-  <link rel="stylesheet" href="/static/style.css?v=3.2" />
+  <title>Seismic Desk — Vibration Fingerprinting &amp; Audio Fusion</title>
+  <link rel="stylesheet" href="/static/style.css?v=4.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -14,11 +14,12 @@
         <div class="brand-dot" id="pulseDot"></div>
         <div>
           <h1>Seismic Desk</h1>
-          <span class="subtitle">Lesson 3 • DSP Impact Detector &amp; 250 ms Noise Filter</span>
+          <span class="subtitle">Lesson 4 • FFT Vibration Fingerprinting + Audio Fusion</span>
         </div>
       </div>
 
       <div class="status-pills">
+        <button id="btnMicFusion" class="btn btn-accent">Enable Mic Fusion</button>
         <button id="btnToggleSetup" class="btn btn-ghost">Phone Setup</button>
         <div class="pill" id="serverPill">
           <span class="dot"></span>
@@ -27,6 +28,10 @@
         <div class="pill pill-muted" id="sensorPill">
           <span class="dot"></span>
           <span id="sensorStatusText">No Sensor Connected</span>
+        </div>
+        <div class="pill pill-muted" id="audioPill">
+          <span class="dot"></span>
+          <span id="audioStatusText">Mic: Off</span>
         </div>
       </div>
     </header>
@@ -64,7 +69,7 @@
           <span class="step-num">3</span>
           <div>
             <strong>Lay Flat &amp; Stream!</strong>
-            <p class="hint">Place your phone flat on the desk, tap <strong>Play</strong> in HyperIMU, then click <strong>Tare / Zero Flat</strong> below if needed.</p>
+            <p class="hint">Place your phone flat on the desk (a little away from mechanical keyboards), tap <strong>Play</strong>, then tune the sliders below if needed.</p>
           </div>
         </div>
       </div>
@@ -120,21 +125,30 @@
         <canvas id="seismoCanvas"></canvas>
       </div>
 
-      <div class="energy-bar-row">
-        <span class="energy-label">Vibration Energy</span>
-        <div class="energy-track">
-          <div class="energy-fill" id="energyFill"></div>
+      <div class="meters-stack">
+        <div class="energy-bar-row">
+          <span class="energy-label">Desk Vibration</span>
+          <div class="energy-track">
+            <div class="energy-fill" id="energyFill"></div>
+          </div>
+          <span class="energy-readout" id="energyReadout">0.00 m/s²</span>
         </div>
-        <span class="energy-readout" id="energyReadout">0.00 m/s²</span>
+        <div class="energy-bar-row">
+          <span class="energy-label">Mic Acoustic</span>
+          <div class="energy-track">
+            <div class="energy-fill audio-fill" id="audioFill"></div>
+          </div>
+          <span class="energy-readout" id="audioReadout">Mic Off</span>
+        </div>
       </div>
     </section>
 
-    <!-- Lesson 3: DSP Impact Detector & 250 ms Capture Inspector -->
+    <!-- Lesson 4: Vibration FFT Fingerprint + 250 ms Capture Inspector -->
     <section class="panel dsp-panel">
       <div class="panel-header">
         <div>
-          <h2>DSP Impact Detector &amp; 250 ms Capture Inspector</h2>
-          <p class="hint">Captures 50 ms pre-trigger + 200 ms ringing, then uses Crest Factor &amp; Gyroscope to reject typing, hums, and phone handling.</p>
+          <h2>Vibration Fingerprinting (SciPy FFT + Audio Fusion)</h2>
+          <p class="hint">Every 250 ms impact is converted into <strong>28 ML features</strong> (time + FFT frequencies + acoustic sound) ready for 60-Second Desk Calibration.</p>
         </div>
         <div class="dsp-counters">
           <span class="badge badge-ok">Valid Impacts: <strong id="countAccepted">0</strong></span>
@@ -143,24 +157,65 @@
       </div>
 
       <div class="dsp-grid">
-        <!-- Left: 250 ms Snapshot Canvas + Sliders -->
+        <!-- Left: 250 ms Waveform + Live FFT Spectrum + Fingerprint Strip + Sliders -->
         <div class="dsp-left">
-          <div class="snapshot-header">
-            <span class="snapshot-title" id="snapshotTitle">Waiting for first impact…</span>
-            <span class="snapshot-meta" id="snapshotMeta">50 ms pre + 200 ms post</span>
+          <div class="dual-charts">
+            <div>
+              <div class="snapshot-header">
+                <span class="snapshot-title" id="snapshotTitle">Waiting for impact…</span>
+                <span class="snapshot-meta" id="snapshotMeta">250 ms slice</span>
+              </div>
+              <div class="snapshot-wrap">
+                <canvas id="snapshotCanvas"></canvas>
+              </div>
+            </div>
+            <div>
+              <div class="snapshot-header">
+                <span class="snapshot-title">Vibration FFT Spectrum</span>
+                <span class="snapshot-meta" id="fftMeta">0 – 50 Hz (SciPy rfft)</span>
+              </div>
+              <div class="snapshot-wrap">
+                <canvas id="fftCanvas"></canvas>
+              </div>
+            </div>
           </div>
-          <div class="snapshot-wrap">
-            <canvas id="snapshotCanvas"></canvas>
+
+          <!-- Extracted Fingerprint Feature Strip -->
+          <div class="fp-strip">
+            <div class="fp-cell">
+              <span class="fp-label">Dominant Freq</span>
+              <span class="fp-val" id="fpDomFreq">—</span>
+            </div>
+            <div class="fp-cell">
+              <span class="fp-label">Spectral Centroid</span>
+              <span class="fp-val" id="fpCentroid">—</span>
+            </div>
+            <div class="fp-cell">
+              <span class="fp-label">Decay Speed</span>
+              <span class="fp-val" id="fpDecay">—</span>
+            </div>
+            <div class="fp-cell">
+              <span class="fp-label">Initial Polarity</span>
+              <span class="fp-val" id="fpPolarity">—</span>
+            </div>
+            <div class="fp-cell">
+              <span class="fp-label">Audio Brightness</span>
+              <span class="fp-val accent-audio" id="fpAudioFreq">Mic Off</span>
+            </div>
+            <div class="fp-cell">
+              <span class="fp-label">Audio Bands (L/M/H)</span>
+              <span class="fp-val accent-audio" id="fpAudioBands">—</span>
+            </div>
           </div>
 
           <div class="sliders-grid">
             <div class="slider-card">
               <div class="slider-top">
                 <label for="sliderThreshold">Impact Threshold</label>
-                <span id="valThreshold">1.80 m/s²</span>
+                <span id="valThreshold">1.35 m/s²</span>
               </div>
-              <input type="range" id="sliderThreshold" min="0.4" max="5.0" step="0.05" value="1.80" />
-              <span class="slider-hint">Raise to ignore mechanical keys; lower for light far-edge taps.</span>
+              <input type="range" id="sliderThreshold" min="0.3" max="5.0" step="0.05" value="1.35" />
+              <span class="slider-hint">Lower to ~0.9 for far-edge taps; raise if keyboard shakes phone.</span>
             </div>
 
             <div class="slider-card">
@@ -175,10 +230,10 @@
             <div class="slider-card">
               <div class="slider-top">
                 <label for="sliderZRatio">Vertical Z-Ratio</label>
-                <span id="valZRatio">1.10×</span>
+                <span id="valZRatio">0.90×</span>
               </div>
-              <input type="range" id="sliderZRatio" min="0.0" max="3.0" step="0.05" value="1.10" />
-              <span class="slider-hint">Rejects sideways mechanical key waves (&lt;1.0×) while keeping knocks (2–5×).</span>
+              <input type="range" id="sliderZRatio" min="0.0" max="3.0" step="0.05" value="0.90" />
+              <span class="slider-hint">Rejects sideways keyboard waves while keeping desk knocks.</span>
             </div>
           </div>
         </div>
@@ -186,11 +241,11 @@
         <!-- Right: Live Event Verdict Log -->
         <div class="dsp-right">
           <div class="log-header">
-            <span>Recent 250 ms Captures</span>
+            <span>Recent Fingerprinted Captures</span>
             <button id="btnClearLog" class="btn btn-small btn-ghost">Clear Log</button>
           </div>
           <div class="event-log" id="eventLog">
-            <div class="event-empty">Knock on your desk or type on your keyboard to test the DSP noise filter!</div>
+            <div class="event-empty">Knock with your knuckle, tap with your fingernail, or set down a mug — watch how their FFT frequencies &amp; audio brightness differ!</div>
           </div>
         </div>
       </div>
@@ -201,7 +256,7 @@
       <div class="panel-header">
         <div>
           <h2>Desk Surface Preview</h2>
-          <p class="hint">Now ripples ONLY on server-verified <strong>Valid Impacts</strong> (noise &amp; phone pick-ups are ignored). Left/Center/Right ML unlocks in Lesson 5!</p>
+          <p class="hint">Fingerprints are now ready (28 features per hit)! Next up in Lesson 5: <strong>60-Second "Train This Desk" ML Calibration</strong> to light up Left / Center / Right &amp; Objects.</p>
         </div>
         <span class="badge">Redmi Note 8 Pro (Flat)</span>
       </div>
@@ -227,6 +282,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=3.2"></script>
+  <script src="/static/app.js?v=4.0"></script>
 </body>
 </html>

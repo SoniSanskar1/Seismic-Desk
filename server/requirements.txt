@@ -1,7 +1,8 @@
-# Lesson 1 — Seismic Server & Real-Time WebSocket Streaming
+# Real-Time Seismic Server & WebSocket Streaming
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 websockets>=13.0
 
-# Lesson 3 — Digital Signal Processing (Impact Detector & Noise Filter)
+# Digital Signal Processing & Vibration Fingerprinting (FFT)
 numpy>=1.26.0
+scipy>=1.13.0

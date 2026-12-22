@@ -1,11 +1,10 @@
 /*
- * Seismic Desk — Lesson 3 Live Seismograph + DSP Impact Inspector
- * ================================================================
- * Upgrades over Lesson 2:
- *  - Plots the server's EMA high-pass filtered acceleration (dx, dy, dz)
- *  - Displays server-verified 250 ms captured impact windows on a frozen inspector canvas
- *  - Live Threshold & Crest Factor (sharpness) sliders wired to POST /api/dsp/config
- *  - Only triggers desk ripples on VALID impacts (ignoring typing, hums, & phone pick-ups)
+ * Seismic Desk — Live Seismograph + FFT Fingerprinting + Audio Fusion
+ * ====================================================================
+ *  - Plots server EMA high-pass filtered acceleration (dx, dy, dz) & gyro
+ *  - Renders both the 250 ms time-domain impact snapshot AND SciPy FFT spectrum
+ *  - Captures live 48 kHz microphone audio via Web Audio API and streams compact
+ *    acoustic band features over /ws/audio so solid vibration + sound fuse cleanly!
  */
 
 const BUFFER_SIZE = 300; // ~3 seconds of live trace at 100 Hz
@@ -32,8 +31,12 @@ const ctx = canvas.getContext("2d");
 const snapshotCanvas = document.getElementById("snapshotCanvas");
 const snapCtx = snapshotCanvas.getContext("2d");
 
+const fftCanvas = document.getElementById("fftCanvas");
+const fftCtx = fftCanvas.getContext("2d");
+
 const setupPanel = document.getElementById("setupPanel");
 const btnToggleSetup = document.getElementById("btnToggleSetup");
+const btnMicFusion = document.getElementById("btnMicFusion");
 const lanIpBadge = document.getElementById("lanIpBadge");
 const udpTargetDisplay = document.getElementById("udpTargetDisplay");
 const btnCopyIp = document.getElementById("btnCopyIp");
@@ -42,6 +45,8 @@ const serverPill = document.getElementById("serverPill");
 const serverStatusText = document.getElementById("serverStatusText");
 const sensorPill = document.getElementById("sensorPill");
 const sensorStatusText = document.getElementById("sensorStatusText");
+const audioPill = document.getElementById("audioPill");
+const audioStatusText = document.getElementById("audioStatusText");
 const pulseDot = document.getElementById("pulseDot");
 
 const metricHz = document.getElementById("metricHz");
@@ -54,6 +59,8 @@ const chartTitle = document.getElementById("chartTitle");
 const baselineHint = document.getElementById("baselineHint");
 const energyFill = document.getElementById("energyFill");
 const energyReadout = document.getElementById("energyReadout");
+const audioFill = document.getElementById("audioFill");
+const audioReadout = document.getElementById("audioReadout");
 
 const modeAccel = document.getElementById("modeAccel");
 const modeGyro = document.getElementById("modeGyro");
@@ -64,11 +71,20 @@ const btnTare = document.getElementById("btnTare");
 const btnPause = document.getElementById("btnPause");
 const btnClear = document.getElementById("btnClear");
 
-// Lesson 3 DSP inspector DOM
+// DSP & FFT inspector DOM
 const countAccepted = document.getElementById("countAccepted");
 const countRejected = document.getElementById("countRejected");
 const snapshotTitle = document.getElementById("snapshotTitle");
 const snapshotMeta = document.getElementById("snapshotMeta");
+const fftMeta = document.getElementById("fftMeta");
+
+const fpDomFreq = document.getElementById("fpDomFreq");
+const fpCentroid = document.getElementById("fpCentroid");
+const fpDecay = document.getElementById("fpDecay");
+const fpPolarity = document.getElementById("fpPolarity");
+const fpAudioFreq = document.getElementById("fpAudioFreq");
+const fpAudioBands = document.getElementById("fpAudioBands");
+
 const sliderThreshold = document.getElementById("sliderThreshold");
 const valThreshold = document.getElementById("valThreshold");
 const sliderCrest = document.getElementById("sliderCrest");
@@ -86,7 +102,7 @@ const zoneEls = {
   right: document.getElementById("zoneRight"),
 };
 
-// Keep both Canvases sharp on HiDPI displays
+// Keep all Canvases sharp on HiDPI displays
 function resizeCanvasEl(el, context) {
   const rect = el.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
@@ -98,7 +114,9 @@ function resizeCanvasEl(el, context) {
 function resizeAllCanvases() {
   resizeCanvasEl(canvas, ctx);
   resizeCanvasEl(snapshotCanvas, snapCtx);
+  resizeCanvasEl(fftCanvas, fftCtx);
   drawSnapshot(lastSnapshot);
+  drawFftSpectrum(lastSnapshot);
 }
 window.addEventListener("resize", resizeAllCanvases);
 resizeAllCanvases();
@@ -130,6 +148,149 @@ btnCopyIp.addEventListener("click", async () => {
     btnCopyIp.textContent = detectedLanIp;
     setTimeout(() => (btnCopyIp.textContent = "Copy IP"), 1800);
   }
+});
+
+// ---------------- Web Audio API Live Mic Fusion (/ws/audio) ----------------
+let micStream = null;
+let audioCtx = null;
+let audioWs = null;
+let audioTimer = null;
+
+function stopMicFusion() {
+  if (audioTimer) clearInterval(audioTimer);
+  audioTimer = null;
+  if (audioWs) audioWs.close();
+  audioWs = null;
+  if (micStream) micStream.getTracks().forEach((t) => t.stop());
+  micStream = null;
+  if (audioCtx) audioCtx.close();
+  audioCtx = null;
+
+  btnMicFusion.textContent = "Enable Mic Fusion";
+  audioFill.style.width = "0%";
+  audioReadout.textContent = "Mic Off";
+}
+
+async function startMicFusion() {
+  try {
+    // Request raw mic audio (disable speech processing so wooden knocks stay crisp!)
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+  } catch (err) {
+    alert(`Could not access microphone: ${err.message}`);
+    return;
+  }
+
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const sourceNode = audioCtx.createMediaStreamSource(micStream);
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = 0.2;
+  sourceNode.connect(analyser);
+
+  // Optional stereo L/R channel analyzers if the device has 2 mic channels
+  let analyserL = null;
+  let analyserR = null;
+  if (sourceNode.channelCount >= 2) {
+    const splitter = audioCtx.createChannelSplitter(2);
+    analyserL = audioCtx.createAnalyser();
+    analyserR = audioCtx.createAnalyser();
+    analyserL.fftSize = 256;
+    analyserR.fftSize = 256;
+    sourceNode.connect(splitter);
+    splitter.connect(analyserL, 0);
+    splitter.connect(analyserR, 1);
+  }
+
+  const timeBuf = new Float32Array(analyser.fftSize);
+  const freqBuf = new Uint8Array(analyser.frequencyBinCount);
+  const bufL = analyserL ? new Float32Array(analyserL.fftSize) : null;
+  const bufR = analyserR ? new Float32Array(analyserR.fftSize) : null;
+  const binHz = audioCtx.sampleRate / analyser.fftSize;
+
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  audioWs = new WebSocket(`${proto}://${location.host}/ws/audio`);
+
+  audioWs.addEventListener("open", () => {
+    btnMicFusion.textContent = "Stop Mic Fusion";
+    audioTimer = setInterval(() => {
+      if (!audioWs || audioWs.readyState !== WebSocket.OPEN) return;
+
+      analyser.getFloatTimeDomainData(timeBuf);
+      let sumSq = 0;
+      for (let i = 0; i < timeBuf.length; i++) sumSq += timeBuf[i] * timeBuf[i];
+      const rms = Math.sqrt(sumSq / timeBuf.length);
+
+      // Compute acoustic spectral centroid & Low/Mid/High energy split
+      analyser.getByteFrequencyData(freqBuf);
+      let weightedSum = 0;
+      let totalPower = 0;
+      let lowE = 0;
+      let midE = 0;
+      let highE = 0;
+
+      for (let i = 1; i < freqBuf.length; i++) {
+        const hz = i * binHz;
+        const mag = freqBuf[i] / 255.0;
+        const p = mag * mag;
+        totalPower += p;
+        weightedSum += hz * p;
+        if (hz < 500) lowE += p;
+        else if (hz < 2500) midE += p;
+        else highE += p;
+      }
+
+      const denom = totalPower + 1e-9;
+      const centroidHz = weightedSum / denom;
+      const lowRatio = lowE / denom;
+      const midRatio = midE / denom;
+      const highRatio = highE / denom;
+
+      // Stereo L/R balance if available
+      let lrDiff = 0.0;
+      if (analyserL && analyserR && bufL && bufR) {
+        analyserL.getFloatTimeDomainData(bufL);
+        analyserR.getFloatTimeDomainData(bufR);
+        let sL = 0, sR = 0;
+        for (let i = 0; i < bufL.length; i++) {
+          sL += bufL[i] * bufL[i];
+          sR += bufR[i] * bufR[i];
+        }
+        const rL = Math.sqrt(sL / bufL.length);
+        const rR = Math.sqrt(sR / bufR.length);
+        lrDiff = (rR - rL) / (rR + rL + 1e-6);
+      }
+
+      // Live Acoustic Meter UI
+      const pct = Math.min(100, rms * 320);
+      audioFill.style.width = `${pct.toFixed(1)}%`;
+      audioReadout.textContent = `${Math.round(centroidHz)} Hz`;
+
+      audioWs.send(JSON.stringify({
+        rms,
+        centroid_hz: centroidHz,
+        low_ratio: lowRatio,
+        mid_ratio: midRatio,
+        high_ratio: highRatio,
+        lr_diff: lrDiff,
+        source: `mic (${Math.round(audioCtx.sampleRate / 1000)}kHz)`,
+      }));
+    }, 45); // ~22 Hz lightweight acoustic updates
+  });
+
+  audioWs.addEventListener("close", () => {
+    if (micStream) stopMicFusion();
+  });
+}
+
+btnMicFusion.addEventListener("click", () => {
+  if (micStream) stopMicFusion();
+  else startMicFusion();
 });
 
 // Send Tare / Zero Flat directly to the server's DSP baseline filter
@@ -222,7 +383,7 @@ btnClear.addEventListener("click", () => {
 });
 
 btnClearLog.addEventListener("click", () => {
-  eventLog.innerHTML = `<div class="event-empty">Log cleared. Knock on your desk to capture a fresh 250 ms window!</div>`;
+  eventLog.innerHTML = `<div class="event-empty">Log cleared. Knock on your desk to inspect a fresh FFT + Audio fingerprint!</div>`;
 });
 
 // Trigger desk ripple on a verified desk impact
@@ -243,7 +404,7 @@ function triggerDeskRipple(zone) {
   setTimeout(() => targetZone.classList.remove("active"), 380);
 }
 
-// Draw the frozen 250 ms captured impact window on the Lesson 3 inspector canvas
+// Draw the frozen 250 ms time-domain waveform
 function drawSnapshot(event) {
   const width = snapshotCanvas.clientWidth;
   const height = snapshotCanvas.clientHeight;
@@ -252,7 +413,6 @@ function drawSnapshot(event) {
   snapCtx.fillStyle = "#070b13";
   snapCtx.fillRect(0, 0, width, height);
 
-  // Center line
   snapCtx.strokeStyle = "#1f2e47";
   snapCtx.lineWidth = 1;
   snapCtx.beginPath();
@@ -264,7 +424,7 @@ function drawSnapshot(event) {
     snapCtx.fillStyle = "#5c7091";
     snapCtx.font = "12px Segoe UI, sans-serif";
     snapCtx.textAlign = "center";
-    snapCtx.fillText("Waiting for a 250 ms impact capture…", width / 2, midY - 6);
+    snapCtx.fillText("Waiting for a 250 ms capture…", width / 2, midY - 4);
     snapCtx.textAlign = "left";
     return;
   }
@@ -272,7 +432,6 @@ function drawSnapshot(event) {
   const { dx, dy, dz } = event.waveform;
   const n = dz.length;
 
-  // Auto-scale Y range cleanly to fit the captured impact
   let maxVal = 2.0;
   for (let i = 0; i < n; i++) {
     maxVal = Math.max(maxVal, Math.abs(dx[i]), Math.abs(dy[i]), Math.abs(dz[i]));
@@ -280,7 +439,6 @@ function drawSnapshot(event) {
   const yRange = maxVal * 1.15;
   const scaleY = (height * 0.44) / yRange;
 
-  // Vertical dashed trigger marker (separating 50 ms pre-trigger from 200 ms ringing)
   const trigIdx = Math.min(Math.max(event.trigger_index || 0, 0), Math.max(n - 1, 1));
   const trigX = (trigIdx / Math.max(n - 1, 1)) * width;
   snapCtx.save();
@@ -309,19 +467,90 @@ function drawSnapshot(event) {
   plotSeries(dy, "#fbbf24", 1.5);
   plotSeries(dz, "#34d399", 2.2);
 
-  // Labels
   snapCtx.fillStyle = "#647a9c";
   snapCtx.font = "10px Consolas, monospace";
-  snapCtx.fillText(`±${yRange.toFixed(1)} m/s²`, 8, 15);
-  snapCtx.fillText("TRIGGER", Math.min(trigX + 5, width - 54), 15);
+  snapCtx.fillText(`±${yRange.toFixed(1)} m/s²`, 6, 14);
+  snapCtx.fillText("TRIG", Math.min(trigX + 4, width - 34), 14);
 }
 
-// Handle a completed 250 ms DSP impact_event from the server
+// Draw the SciPy Vibration FFT Spectrum bar chart (0 – 50 Hz)
+function drawFftSpectrum(event) {
+  const width = fftCanvas.clientWidth;
+  const height = fftCanvas.clientHeight;
+
+  fftCtx.fillStyle = "#070b13";
+  fftCtx.fillRect(0, 0, width, height);
+
+  const spec = event?.fingerprint?.spectrum;
+  if (!spec || !spec.freqs_hz || !spec.freqs_hz.length) {
+    fftCtx.fillStyle = "#5c7091";
+    fftCtx.font = "12px Segoe UI, sans-serif";
+    fftCtx.textAlign = "center";
+    fftCtx.fillText("FFT spectrum appears on impact…", width / 2, height / 2);
+    fftCtx.textAlign = "left";
+    return;
+  }
+
+  const freqs = spec.freqs_hz;
+  const mags = spec.magnitudes;
+  const n = freqs.length;
+  const padL = 8;
+  const padR = 8;
+  const padB = 20;
+  const padT = 16;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  // Baseline axis
+  fftCtx.strokeStyle = "#1f2e47";
+  fftCtx.beginPath();
+  fftCtx.moveTo(padL, height - padB);
+  fftCtx.lineTo(width - padR, height - padB);
+  fftCtx.stroke();
+
+  const barW = Math.max(2, plotW / n - 2);
+  for (let i = 0; i < n; i++) {
+    const f = freqs[i];
+    const m = mags[i];
+    const x = padL + (i / n) * plotW + 1;
+    const barH = m * plotH;
+    const y = height - padB - barH;
+
+    // Color by frequency band: Low (thud) = Blue, Mid (knuckle) = Green, High (tap) = Purple
+    if (f < 15) fftCtx.fillStyle = "#38bdf8";
+    else if (f < 30) fftCtx.fillStyle = "#34d399";
+    else fftCtx.fillStyle = "#c084fc";
+
+    fftCtx.fillRect(x, y, barW, barH);
+  }
+
+  // Frequency axis labels
+  fftCtx.fillStyle = "#647a9c";
+  fftCtx.font = "10px Consolas, monospace";
+  const maxHz = freqs[n - 1] || 50;
+  fftCtx.fillText("0 Hz", padL, height - 6);
+  fftCtx.fillText(`${Math.round(maxHz / 2)} Hz`, width / 2 - 14, height - 6);
+  fftCtx.fillText(`${Math.round(maxHz)} Hz`, width - 38, height - 6);
+
+  // Legend
+  fftCtx.fillStyle = "#38bdf8";
+  fftCtx.fillText("Low", padL, 12);
+  fftCtx.fillStyle = "#34d399";
+  fftCtx.fillText("Mid", padL + 30, 12);
+  fftCtx.fillStyle = "#c084fc";
+  fftCtx.fillText("High", padL + 58, 12);
+}
+
+// Handle a completed 250 ms DSP impact_event with FFT + Audio Fingerprint
 function handleImpactEvent(ev, isReplay = false) {
   lastSnapshot = ev;
   drawSnapshot(ev);
+  drawFftSpectrum(ev);
 
   const m = ev.metrics;
+  const fp = ev.fingerprint;
+  const f = fp?.features;
+
   if (ev.counts) {
     countAccepted.textContent = ev.counts.accepted;
     countRejected.textContent = ev.counts.rejected;
@@ -329,14 +558,36 @@ function handleImpactEvent(ev, isReplay = false) {
   }
 
   snapshotTitle.textContent = ev.accepted
-    ? `#${ev.id} — VALID IMPACT (Peak ${m.peak_mag.toFixed(2)} m/s²)`
-    : `#${ev.id} — REJECTED NOISE`;
-  snapshotMeta.textContent = `${m.duration_ms.toFixed(0)} ms • ${m.sample_count} samples • Crest ${m.crest_factor.toFixed(2)}×`;
+    ? `#${ev.id} VALID (${m.peak_mag.toFixed(1)} m/s²)`
+    : `#${ev.id} REJECTED`;
+  snapshotMeta.textContent = `${m.duration_ms.toFixed(0)} ms • ${m.sample_count} pts`;
 
-  // Update top verdict card + Desk ripple ONLY on live valid desk impacts
+  if (f) {
+    fftMeta.textContent = `fs ≈ ${fp.sample_rate_est_hz} Hz`;
+    fpDomFreq.textContent = `${f.dominant_freq_hz.toFixed(1)} Hz`;
+    fpCentroid.textContent = `${f.spectral_centroid_hz.toFixed(1)} Hz`;
+    fpDecay.textContent = `${f.decay_ratio.toFixed(1)}×`;
+    const sx = f.initial_sign_x >= 0 ? "+X" : "-X";
+    const sz = f.initial_sign_z >= 0 ? "+Z" : "-Z";
+    fpPolarity.textContent = `${sx} / ${sz}`;
+
+    if (fp.audio_active) {
+      fpAudioFreq.textContent = `${Math.round(f.audio_centroid_hz)} Hz`;
+      const l = Math.round(f.audio_low_ratio * 100);
+      const mid = Math.round(f.audio_mid_ratio * 100);
+      const h = Math.round(f.audio_high_ratio * 100);
+      fpAudioBands.textContent = `${l}/${mid}/${h}%`;
+    } else {
+      fpAudioFreq.textContent = "Mic Off";
+      fpAudioBands.textContent = "—";
+    }
+  }
+
   metricEvent.classList.remove("valid", "rejected");
   if (ev.accepted) {
-    metricEvent.textContent = `VALID (${m.peak_mag.toFixed(1)} m/s²)`;
+    metricEvent.textContent = f
+      ? `VALID • ${f.dominant_freq_hz.toFixed(0)} Hz`
+      : `VALID (${m.peak_mag.toFixed(1)} m/s²)`;
     metricEvent.classList.add("valid");
     if (!isReplay) triggerDeskRipple("center");
   } else {
@@ -344,9 +595,11 @@ function handleImpactEvent(ev, isReplay = false) {
     metricEvent.classList.add("rejected");
   }
 
-  // Prepend to Recent Captures log (keep newest 6)
   const emptyEl = eventLog.querySelector(".event-empty");
   if (emptyEl) emptyEl.remove();
+
+  const audioNote = fp?.audio_active ? ` | Mic: ${Math.round(f.audio_centroid_hz)} Hz` : "";
+  const freqNote = f ? `FFT: ${f.dominant_freq_hz.toFixed(1)} Hz (ctr ${f.spectral_centroid_hz.toFixed(1)})` : "";
 
   const item = document.createElement("div");
   item.className = `event-item ${ev.accepted ? "valid" : "rejected"}`;
@@ -357,18 +610,18 @@ function handleImpactEvent(ev, isReplay = false) {
     </div>
     <div class="event-reason">${ev.reason}</div>
     <div class="event-metrics">
-      Peak: ${m.peak_mag.toFixed(2)} | RMS: ${m.rms_mag.toFixed(2)} | Crest: ${m.crest_factor.toFixed(2)}× | Z-Ratio: ${m.z_dominance.toFixed(2)} | Gyro: ${m.gyro_peak.toFixed(2)}
+      Peak: ${m.peak_mag.toFixed(2)} | Crest: ${m.crest_factor.toFixed(2)}× | Z: ${m.z_dominance.toFixed(2)} | Gyro: ${m.gyro_peak.toFixed(2)}
     </div>
+    <div class="event-metrics">${freqNote}${audioNote}</div>
   `;
   eventLog.prepend(item);
-  while (eventLog.children.length > 6) {
+  while (eventLog.children.length > 8) {
     eventLog.lastElementChild.remove();
   }
 }
 
 // Push a live sensor frame into the rolling seismograph buffers
 function pushSample(frame) {
-  // Use the server's EMA high-pass filtered dx/dy/dz directly
   const dx = typeof frame.dx === "number" ? frame.dx : frame.ax;
   const dy = typeof frame.dy === "number" ? frame.dy : frame.ay;
   const dz = typeof frame.dz === "number" ? frame.dz : frame.az - 9.81;
@@ -403,17 +656,27 @@ function pushSample(frame) {
   energyReadout.textContent = `${mag.toFixed(2)} m/s²`;
 }
 
-function updateSensorStatus(connected, source, dsp) {
-  if (connected) {
+function updateStatus(msg) {
+  if (msg.sensor_connected) {
     sensorPill.classList.add("online");
     sensorPill.classList.remove("offline");
-    sensorStatusText.textContent = `Sensor: ${source || "Connected"}`;
+    sensorStatusText.textContent = `Sensor: ${msg.sensor_source || "Connected"}`;
   } else {
     sensorPill.classList.remove("online");
     sensorStatusText.textContent = "No Sensor Connected";
     metricHz.textContent = "0";
   }
-  syncDspUI(dsp);
+
+  if (msg.audio_active) {
+    audioPill.classList.add("online");
+    audioPill.classList.remove("offline");
+    audioStatusText.textContent = `Mic: ${msg.audio_source || "Live"}`;
+  } else {
+    audioPill.classList.remove("online");
+    audioStatusText.textContent = "Mic: Off";
+  }
+
+  syncDspUI(msg.dsp);
 }
 
 // WebSocket connection with automatic reconnect
@@ -440,7 +703,7 @@ function connectDashboard() {
         handleImpactEvent(ev, true);
       }
     } else if (msg.type === "status") {
-      updateSensorStatus(msg.sensor_connected, msg.sensor_source, msg.dsp);
+      updateStatus(msg);
     }
   });
 
@@ -448,7 +711,7 @@ function connectDashboard() {
     serverPill.classList.remove("online");
     serverPill.classList.add("offline");
     serverStatusText.textContent = "Reconnecting…";
-    updateSensorStatus(false, null, null);
+    updateStatus({ sensor_connected: false, audio_active: false });
     setTimeout(connectDashboard, 1500);
   });
 }
@@ -479,7 +742,6 @@ function renderLoop() {
   ctx.fillStyle = "#070b13";
   ctx.fillRect(0, 0, width, height);
 
-  // Oscilloscope grid
   ctx.strokeStyle = "#141f31";
   ctx.lineWidth = 1;
   for (let i = 1; i < 6; i++) {
@@ -497,7 +759,6 @@ function renderLoop() {
     ctx.stroke();
   }
 
-  // Center zero line
   ctx.strokeStyle = "#263754";
   ctx.beginPath();
   ctx.moveTo(0, midY);

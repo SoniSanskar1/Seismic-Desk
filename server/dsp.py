@@ -22,17 +22,19 @@ from typing import Any
 
 import numpy as np
 
+from server.features import AudioRingBuffer, extract_fingerprint
+
 
 @dataclass
 class DSPConfig:
     """User-tunable DSP thresholds (adjustable live from the dashboard)."""
 
-    threshold: float = 1.80         # Min 3D vibration spike (m/s^2) — above typical mech-keyboard hits
+    threshold: float = 1.35         # Balanced default: catches far taps cleanly while resisting noise
     min_crest: float = 1.75         # Min peak/RMS sharpness ratio (rejects continuous hums)
     max_gyro_peak: float = 1.20     # Max rotation speed (rad/s); real knocks are <0.6, hand-moves >1.2
     handling_gyro: float = 0.70     # Any gyro above this marks phone as "being handled"
     settle_ms: float = 1500.0       # Quiet lock after phone is moved/placed back down
-    min_z_ratio: float = 1.10       # Vertical Z vs horizontal XY ratio for soft/medium hits (filters typing)
+    min_z_ratio: float = 0.90       # Vertical Z vs horizontal XY ratio for soft/medium hits
     pre_ms: float = 50.0            # History kept BEFORE trigger instant
     post_ms: float = 200.0          # Ringing captured AFTER trigger instant (total = 250 ms)
     cooldown_ms: float = 280.0      # Refractory period after capture so 1 knock = 1 event
@@ -78,6 +80,7 @@ class ImpactDetector:
     """
 
     config: DSPConfig = field(default_factory=DSPConfig)
+    audio_buffer: AudioRingBuffer | None = None
 
     # Running filter state
     baseline: np.ndarray | None = None
@@ -248,6 +251,9 @@ class ImpactDetector:
         dx = np.array([s.dx for s in samples], dtype=np.float64)
         dy = np.array([s.dy for s in samples], dtype=np.float64)
         dz = np.array([s.dz for s in samples], dtype=np.float64)
+        gx = np.array([s.gx for s in samples], dtype=np.float64)
+        gy = np.array([s.gy for s in samples], dtype=np.float64)
+        gz = np.array([s.gz for s in samples], dtype=np.float64)
         gyro_mag = np.array([s.gyro_mag for s in samples], dtype=np.float64)
 
         mag = np.sqrt(dx * dx + dy * dy + dz * dz)
@@ -308,6 +314,24 @@ class ImpactDetector:
         step = max(1, len(samples) // 120)
         trig_preview = self._trigger_index // step
 
+        # Extract full Vibration FFT + Synchronized Audio Fingerprint (28 ML features)
+        audio_summary = (
+            self.audio_buffer.summarize_window(window_ms=max(260.0, duration_ms + 40.0))
+            if self.audio_buffer is not None
+            else None
+        )
+        fingerprint = extract_fingerprint(
+            dx=dx,
+            dy=dy,
+            dz=dz,
+            gx=gx,
+            gy=gy,
+            gz=gz,
+            duration_ms=duration_ms,
+            trigger_index=self._trigger_index,
+            audio_summary=audio_summary,
+        )
+
         event = {
             "type": "impact_event",
             "id": self.event_counter,
@@ -329,6 +353,7 @@ class ImpactDetector:
                 "dy": [round(float(v), 3) for v in dy[::step]],
                 "dz": [round(float(v), 3) for v in dz[::step]],
             },
+            "fingerprint": fingerprint,
             "counts": {
                 "accepted": self.accepted_count,
                 "rejected": self.rejected_count,
