@@ -25,9 +25,10 @@ from sklearn.preprocessing import StandardScaler
 
 from server.features import FEATURE_NAMES
 
-DEFAULT_LABELS: list[str] = ["left", "center", "right", "mug", "keys"]
+DEFAULT_LABELS: list[str] = ["left", "center", "right", "noise", "mug", "keys"]
 MIN_SAMPLES_PER_CLASS = 3
-CONFIDENCE_THRESHOLD = 0.45
+CONFIDENCE_THRESHOLD = 0.50
+MIN_PROB_MARGIN = 0.16
 
 
 def infer_zone(label: str) -> str:
@@ -55,6 +56,10 @@ class DeskClassifier:
         self.train_time_ms: float | None = None
         self.top_features: list[dict[str, Any]] = []
         self.last_trained_at: int | None = None
+        # Out-of-Distribution (OOD) cluster boundaries in scaled feature space
+        # Rejects unfamiliar desk movements (mouse slams, bumping desk leg, headphones)
+        self.class_centroids: dict[str, list[float]] = {}
+        self.class_radii: dict[str, float] = {}
 
         # Gesture gate: require 2 knocks within 1.2s for selected labels (prevents wrist-rest triggers!)
         self.double_knock_labels: set[str] = {"center"}
@@ -84,6 +89,8 @@ class DeskClassifier:
             self.train_time_ms = saved.get("train_time_ms")
             self.top_features = list(saved.get("top_features", []))
             self.last_trained_at = saved.get("last_trained_at")
+            self.class_centroids = dict(saved.get("class_centroids", {}))
+            self.class_radii = dict(saved.get("class_radii", {}))
             print(f"[ML] Loaded calibrated desk profile ({len(self.classes)} classes) from {self.model_path.name}")
         except Exception as exc:
             print(f"[ML] Could not load saved profile: {exc}")
@@ -101,6 +108,8 @@ class DeskClassifier:
                 "train_time_ms": self.train_time_ms,
                 "top_features": self.top_features,
                 "last_trained_at": self.last_trained_at,
+                "class_centroids": self.class_centroids,
+                "class_radii": self.class_radii,
             },
             self.model_path,
         )
@@ -144,6 +153,8 @@ class DeskClassifier:
             self.train_time_ms = None
             self.top_features = []
             self.last_trained_at = None
+            self.class_centroids = {}
+            self.class_radii = {}
             if self.model_path.exists():
                 try:
                     self.model_path.unlink()
@@ -213,6 +224,20 @@ class DeskClassifier:
         pipe.fit(X, y)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
+        # Compute per-class scaled centroids & Out-of-Distribution (OOD) rejection radii
+        scaler: StandardScaler = pipe.named_steps["scaler"]
+        X_scaled = scaler.transform(X)
+        centroids: dict[str, list[float]] = {}
+        radii: dict[str, float] = {}
+        for lbl in pipe.classes_:
+            cls_pts = X_scaled[y == lbl]
+            centroid = np.mean(cls_pts, axis=0)
+            dists = np.linalg.norm(cls_pts - centroid, axis=1)
+            max_d = float(np.max(dists)) if len(dists) else 4.0
+            # Allow natural tap variation while rejecting wild/unrelated movements
+            radii[str(lbl)] = round(max(5.5, max_d * 1.55), 3)
+            centroids[str(lbl)] = [float(v) for v in centroid]
+
         # Extract top 5 most informative features (Random Forest feature_importances_)
         top_feats: list[dict[str, Any]] = []
         if chosen == "rf" and hasattr(clf, "feature_importances_"):
@@ -232,6 +257,8 @@ class DeskClassifier:
         self.train_time_ms = round(elapsed_ms, 1)
         self.top_features = top_feats
         self.last_trained_at = int(time.time() * 1000)
+        self.class_centroids = centroids
+        self.class_radii = radii
 
         self._save()
         return self.status()
@@ -248,17 +275,34 @@ class DeskClassifier:
 
         X = np.array([vector], dtype=np.float64)
         probs = self.pipeline.predict_proba(X)[0]
-        best_idx = int(np.argmax(probs))
+        order = np.argsort(probs)[::-1]
+        best_idx = int(order[0])
+        second_conf = float(probs[int(order[1])]) if len(order) > 1 else 0.0
         best_label = str(self.classes[best_idx])
         best_conf = float(probs[best_idx])
+        margin = best_conf - second_conf
 
         prob_map = {
             str(lbl): round(float(p), 3)
             for lbl, p in sorted(zip(self.classes, probs), key=lambda kv: kv[1], reverse=True)
         }
 
-        confident = best_conf >= CONFIDENCE_THRESHOLD
-        ignored = confident and any(tok in best_label.lower() for tok in ("noise", "typing", "ignore"))
+        # Check Out-of-Distribution (OOD) distance to predicted class cluster
+        ood_rejected = False
+        ood_distance = 0.0
+        ood_limit = 999.0
+        if best_label in self.class_centroids and best_label in self.class_radii:
+            scaler: StandardScaler = self.pipeline.named_steps["scaler"]
+            x_scaled = scaler.transform(X)[0]
+            centroid = np.array(self.class_centroids[best_label], dtype=np.float64)
+            ood_distance = float(np.linalg.norm(x_scaled - centroid))
+            ood_limit = float(self.class_radii[best_label])
+            if ood_distance > ood_limit:
+                ood_rejected = True
+
+        confident = (best_conf >= CONFIDENCE_THRESHOLD) and (margin >= MIN_PROB_MARGIN) and (not ood_rejected)
+        ignored_class = any(tok in best_label.lower() for tok in ("noise", "typing", "ignore", "mouse"))
+        ignored = (best_conf >= 0.45 and ignored_class) or ood_rejected
 
         # Apply Double-Knock gate (e.g. Center requires >=2 knocks within 1.2s so wrist rests don't fire)
         now_ms = time.monotonic() * 1000.0
@@ -266,34 +310,44 @@ class DeskClassifier:
         triggered = confident and (not ignored)
         combo_count = 1
         required_count = 2 if requires_double else 1
-        gesture_state = "triggered" if triggered else ("ignored" if ignored else "uncertain")
+        if ood_rejected:
+            gesture_state = "rejected_unknown"
+        elif ignored:
+            gesture_state = "ignored"
+        elif triggered:
+            gesture_state = "triggered"
+        else:
+            gesture_state = "uncertain"
 
         if requires_double:
             prev_ms = self._pending_knocks.get(best_label)
             if prev_ms is not None and (now_ms - prev_ms) <= self.double_knock_window_ms:
-                # Second knock arrived in time -> FIRE!
                 del self._pending_knocks[best_label]
                 triggered = True
                 combo_count = 2
                 gesture_state = "double_knock_triggered"
             else:
-                # First knock (could be wrist rest) -> arm and wait for a 2nd knock
                 self._pending_knocks[best_label] = now_ms
                 triggered = False
                 combo_count = 1
                 gesture_state = "armed"
 
+        display_label = "unknown_movement" if ood_rejected else (best_label if (confident or ignored) else "uncertain")
+
         return {
-            "label": best_label if confident else "uncertain",
+            "label": display_label,
             "raw_label": best_label,
             "confidence": round(best_conf, 3),
+            "margin": round(margin, 3),
+            "ood_rejected": ood_rejected,
+            "ood_distance": round(ood_distance, 2),
             "confident": confident,
             "ignored": ignored,
             "triggered": triggered,
             "combo_count": combo_count,
             "required_count": required_count,
             "gesture_state": gesture_state,
-            "zone": infer_zone(best_label) if (confident and not ignored) else "center",
+            "zone": infer_zone(best_label) if triggered else "center",
             "probabilities": prob_map,
         }
 

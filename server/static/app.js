@@ -130,8 +130,18 @@ const LABEL_DISPLAY = {
   left: "Left Tap",
   center: "Center Knock",
   right: "Right Tap",
+  noise: "Noise / Ignore",
   mug: "Coffee Mug",
   keys: "Keys / Nail",
+};
+
+const LABEL_SUB = {
+  left: "Tap left edge of desk",
+  center: "Knock near center (2× guard)",
+  right: "Tap right edge of desk",
+  noise: "Mouse, keyboard & wrist bumps",
+  mug: "Set down a cup or mug",
+  keys: "Drop keys or fingernail tap",
 };
 
 function prettyLabel(lbl) {
@@ -475,13 +485,17 @@ function renderMlState(ml) {
     const isReady = count >= (ml.min_samples_per_class || 3);
     const pct = Math.min(100, (count / TARGET_SAMPLES) * 100);
 
+    const isNoiseCard = /noise|typing|ignore|mouse/i.test(label);
+    const subText = LABEL_SUB[label] || "Custom desk event";
+
     const card = document.createElement("div");
-    card.className = `class-card ${isRec ? "recording" : ""} ${isReady ? "ready" : ""}`;
+    card.className = `class-card ${isNoiseCard ? "noise-card" : ""} ${isRec ? "recording" : ""} ${isReady ? "ready" : ""}`;
     card.innerHTML = `
       <div class="class-card-top">
         <span class="class-name" title="${label}">${prettyLabel(label)}</span>
         <span class="class-count">${count}/${TARGET_SAMPLES}</span>
       </div>
+      <div class="class-sub">${subText}</div>
       <div class="class-progress-track">
         <div class="class-progress-fill" style="width:${pct.toFixed(0)}%"></div>
       </div>
@@ -542,8 +556,12 @@ function renderPrediction(pred) {
   const pct = Math.round((pred.confidence || 0) * 100);
   predictionPill.classList.remove("confident", "armed");
 
-  if (pred.ignored) {
+  if (pred.ood_rejected) {
+    predictionPill.textContent = `Ignored • Unknown Desk Movement`;
+    predictionPill.classList.add("armed");
+  } else if (pred.ignored) {
     predictionPill.textContent = `Ignored (${prettyLabel(pred.label)} ${pct}%)`;
+    predictionPill.classList.add("armed");
   } else if (pred.gesture_state === "armed") {
     predictionPill.textContent = `${prettyLabel(pred.label).toUpperCase()} (1/2) — Knock again…`;
     predictionPill.classList.add("armed");
@@ -825,7 +843,11 @@ function handleImpactEvent(ev, isReplay = false) {
       if (!isReplay) triggerDeskRipple(rec.label.includes("left") ? "left" : rec.label.includes("right") ? "right" : "center");
     } else if (pred) {
       const pct = Math.round(pred.confidence * 100);
-      if (pred.ignored) {
+      if (pred.ood_rejected) {
+        metricEvent.textContent = "Ignored (Unknown Move)";
+        metricEvent.classList.add("rejected");
+        renderPrediction(pred);
+      } else if (pred.ignored) {
         metricEvent.textContent = `Ignored (${prettyLabel(pred.label)})`;
         metricEvent.classList.add("rejected");
         renderPrediction(pred);
@@ -863,11 +885,14 @@ function handleImpactEvent(ev, isReplay = false) {
   const freqNote = f ? `FFT: ${f.dominant_freq_hz.toFixed(1)} Hz (ctr ${f.spectral_centroid_hz.toFixed(1)})` : "";
   let badgeText = ev.accepted ? "VALID IMPACT" : "REJECTED";
   if (rec) badgeText = `RECORDED → ${prettyLabel(rec.label).toUpperCase()} #${rec.count}`;
+  else if (pred && pred.ood_rejected) badgeText = `IGNORED • UNKNOWN MOVEMENT (d=${pred.ood_distance})`;
+  else if (pred && pred.ignored) badgeText = `IGNORED • ${prettyLabel(pred.label).toUpperCase()} (${Math.round(pred.confidence * 100)}%)`;
   else if (pred && pred.gesture_state === "armed") badgeText = `${prettyLabel(pred.label).toUpperCase()} 1/2 (WAIT 2ND KNOCK)`;
   else if (pred && pred.triggered) badgeText = `${prettyLabel(pred.label).toUpperCase()}${pred.combo_count >= 2 ? " 2×" : ""} • ${Math.round(pred.confidence * 100)}%`;
 
+  const isLogRejected = !ev.accepted || (pred && (pred.ignored || pred.ood_rejected));
   const item = document.createElement("div");
-  item.className = `event-item ${ev.accepted ? "valid" : "rejected"}`;
+  item.className = `event-item ${isLogRejected ? "rejected" : "valid"}`;
   item.innerHTML = `
     <div class="event-top">
       <span class="event-tag">${badgeText}</span>
