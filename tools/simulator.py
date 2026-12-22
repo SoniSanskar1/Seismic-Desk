@@ -9,9 +9,11 @@ Physics note:
 When you knock on a desk, the surface behaves like a damped spring:
     a(t) = A * exp(-decay * t) * sin(2 * pi * freq * t)
 Different objects produce different amplitudes, frequencies, and decay speeds:
-  [1] Fingernail Tap   -> Sharp, high frequency, decays fast
-  [2] Knuckle Knock    -> Medium frequency, strong Z-axis punch
-  [3] Coffee Mug Thud  -> Lower frequency, heavy thud + longer ringing
+  [1] Fingernail Tap   -> Sharp, high frequency, decays fast       (VALID IMPACT)
+  [2] Knuckle Knock    -> Medium frequency, strong Z-axis punch    (VALID IMPACT)
+  [3] Coffee Mug Thud  -> Lower frequency, heavy thud              (VALID IMPACT)
+  [4] Continuous Hum   -> Steady vibration / keyboard chatter      (REJECTED BY DSP)
+  [5] Phone Pick-Up    -> High gyroscope spin while bumping phone  (REJECTED BY DSP)
 
 Usage:
   python tools/simulator.py            # Interactive keyboard mode
@@ -51,12 +53,13 @@ class Impulse:
     freq_hz: float
     decay_rate: float
     duration_s: float = 0.45
+    gyro_amp: float = 0.08
     announced: bool = False
 
-    def sample(self, now: float) -> tuple[float, float, float]:
+    def sample(self, now: float) -> tuple[float, float, float, float, float, float]:
         t = now - self.start_time
         if t < 0 or t > self.duration_s:
-            return 0.0, 0.0, 0.0
+            return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
         envelope = math.exp(-self.decay_rate * t)
         # Cosine starts at peak shock (t=0), matching a real sudden strike on a desk
         z_wave = math.cos(2.0 * math.pi * self.freq_hz * t)
@@ -66,26 +69,34 @@ class Impulse:
         ax = self.amplitude_xy * dir_x * envelope * z_wave
         ay = self.amplitude_xy * 0.45 * envelope * xy_wave
         az = self.amplitude_z * envelope * z_wave
-        return ax, ay, az
+        gx = self.gyro_amp * envelope * xy_wave
+        gy = self.gyro_amp * 0.6 * envelope * z_wave
+        gz = self.gyro_amp * 0.3 * envelope * xy_wave
+        return ax, ay, az, gx, gy, gz
 
 
 PRESETS = {
-    "1": ("Fingernail Tap (Left)", "left", 4.2, 0.9, 18.0, 14.0),
-    "2": ("Knuckle Knock (Center)", "center", 7.4, 1.6, 12.0, 9.0),
-    "3": ("Coffee Mug Thud (Right)", "right", 9.5, 2.5, 7.0, 6.0),
+    # key: (label, zone, amp_z, amp_xy, freq_hz, decay_rate, duration_s, gyro_amp)
+    "1": ("Fingernail Tap (Left)", "left", 4.2, 0.9, 18.0, 14.0, 0.35, 0.10),
+    "2": ("Knuckle Knock (Center)", "center", 7.4, 1.6, 12.0, 9.0, 0.45, 0.18),
+    "3": ("Coffee Mug Thud (Right)", "right", 9.5, 2.5, 7.0, 6.0, 0.50, 0.24),
+    "4": ("Continuous Hum / Typing Noise", "center", 1.7, 0.6, 14.0, 0.4, 0.45, 0.05),
+    "5": ("Phone Pick-Up / Move", "center", 4.5, 3.0, 6.0, 4.0, 0.40, 5.20),
 }
 
 
 def make_impulse(key: str, now: float) -> Impulse:
-    label, zone, amp_z, amp_xy, freq, decay = PRESETS[key]
+    label, zone, amp_z, amp_xy, freq, decay, dur, gyro_amp = PRESETS[key]
     return Impulse(
         label=label,
         zone=zone,
         start_time=now,
-        amplitude_z=amp_z * random.uniform(0.9, 1.1),
-        amplitude_xy=amp_xy * random.uniform(0.9, 1.1),
-        freq_hz=freq * random.uniform(0.95, 1.05),
+        amplitude_z=amp_z * random.uniform(0.95, 1.05),
+        amplitude_xy=amp_xy * random.uniform(0.95, 1.05),
+        freq_hz=freq * random.uniform(0.97, 1.03),
         decay_rate=decay,
+        duration_s=dur,
+        gyro_amp=gyro_amp,
     )
 
 
@@ -104,10 +115,10 @@ async def run_simulator(url: str, auto_mode: bool, duration_s: float | None) -> 
         if auto_mode:
             print("[Simulator] AUTO mode active — firing test taps every 2.2 seconds. Ctrl+C to stop.")
         else:
-            print("Controls: [1] Fingernail Tap  [2] Knuckle Knock  [3] Coffee Mug Thud  [a] Toggle Auto  [q] Quit")
+            print("Controls: [1] Fingernail  [2] Knuckle  [3] Mug  [4] Continuous Noise  [5] Phone Pick-Up  [a] Auto  [q] Quit")
 
         active_impulses: list[Impulse] = []
-        auto_keys = ["1", "2", "3"]
+        auto_keys = ["1", "2", "3", "4", "5"]
         auto_idx = 0
         start_wall = time.monotonic()
         next_auto_time = start_wall + 1.0
@@ -146,16 +157,22 @@ async def run_simulator(url: str, auto_mode: bool, duration_s: float | None) -> 
             ax = random.gauss(0.0, 0.04)
             ay = random.gauss(0.0, 0.04)
             az = GRAVITY + random.gauss(0.0, 0.05)
+            gx = random.gauss(0.0, 0.005)
+            gy = random.gauss(0.0, 0.005)
+            gz = random.gauss(0.0, 0.005)
             sim_event = None
 
             # Sum all currently ringing desk vibrations
             still_ringing: list[Impulse] = []
             for imp in active_impulses:
                 if (now - imp.start_time) <= imp.duration_s:
-                    iax, iay, iaz = imp.sample(now)
+                    iax, iay, iaz, igx, igy, igz = imp.sample(now)
                     ax += iax
                     ay += iay
                     az += iaz
+                    gx += igx
+                    gy += igy
+                    gz += igz
                     if not imp.announced:
                         sim_event = {"label": imp.label, "zone": imp.zone}
                         imp.announced = True
@@ -167,9 +184,9 @@ async def run_simulator(url: str, auto_mode: bool, duration_s: float | None) -> 
                 "ax": round(ax, 4),
                 "ay": round(ay, 4),
                 "az": round(az, 4),
-                "gx": round(random.gauss(0.0, 0.005), 4),
-                "gy": round(random.gauss(0.0, 0.005), 4),
-                "gz": round(random.gauss(0.0, 0.005), 4),
+                "gx": round(gx, 4),
+                "gy": round(gy, 4),
+                "gz": round(gz, 4),
                 "source": "virtual-redmi-note-8-pro",
             }
             if sim_event:

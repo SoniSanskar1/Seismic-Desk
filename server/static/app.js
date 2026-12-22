@@ -1,15 +1,14 @@
 /*
- * Seismic Desk — Lesson 2 Live Seismograph Dashboard
- * ===================================================
- * Upgrades over Lesson 1:
- *  - Auto-tare baseline calibration (cancels gravity + Redmi Note 8 Pro camera-bump tilt!)
- *  - Accelerometer AND Gyroscope live waveforms + telemetry
- *  - Auto-detected Wi-Fi LAN IP & one-click Copy URL for Sensor Logger
+ * Seismic Desk — Lesson 3 Live Seismograph + DSP Impact Inspector
+ * ================================================================
+ * Upgrades over Lesson 2:
+ *  - Plots the server's EMA high-pass filtered acceleration (dx, dy, dz)
+ *  - Displays server-verified 250 ms captured impact windows on a frozen inspector canvas
+ *  - Live Threshold & Crest Factor (sharpness) sliders wired to POST /api/dsp/config
+ *  - Only triggers desk ripples on VALID impacts (ignoring typing, hums, & phone pick-ups)
  */
 
-const BUFFER_SIZE = 300;       // ~3 seconds of live trace at 100 Hz
-const IMPACT_THRESHOLD = 1.2;  // Visual ripple trigger threshold (m/s^2)
-const TARE_SAMPLES = 25;       // Number of resting samples averaged when taring
+const BUFFER_SIZE = 300; // ~3 seconds of live trace at 100 Hz
 
 // Rolling circular buffers for Accelerometer (m/s^2) and Gyroscope (rad/s)
 const accelX = new Float32Array(BUFFER_SIZE);
@@ -23,23 +22,21 @@ const gyroZ = new Float32Array(BUFFER_SIZE);
 let writeIndex = 0;
 let isPaused = false;
 let viewMode = "accel"; // "accel" | "gyro"
-let lastRippleTime = 0;
-
-// Resting gravity/tilt baseline (auto-calibrated when a sensor connects or Tare is clicked)
-let baseline = { x: 0.0, y: 0.0, z: 9.81 };
-let tareRemaining = TARE_SAMPLES;
-let tareSum = { x: 0.0, y: 0.0, z: 0.0 };
+let lastSnapshot = null;
+let detectedLanIp = "127.0.0.1";
 
 // DOM references
 const canvas = document.getElementById("seismoCanvas");
 const ctx = canvas.getContext("2d");
+
+const snapshotCanvas = document.getElementById("snapshotCanvas");
+const snapCtx = snapshotCanvas.getContext("2d");
 
 const setupPanel = document.getElementById("setupPanel");
 const btnToggleSetup = document.getElementById("btnToggleSetup");
 const lanIpBadge = document.getElementById("lanIpBadge");
 const udpTargetDisplay = document.getElementById("udpTargetDisplay");
 const btnCopyIp = document.getElementById("btnCopyIp");
-let detectedLanIp = "127.0.0.1";
 
 const serverPill = document.getElementById("serverPill");
 const serverStatusText = document.getElementById("serverStatusText");
@@ -49,7 +46,7 @@ const pulseDot = document.getElementById("pulseDot");
 
 const metricHz = document.getElementById("metricHz");
 const metricDeltaZ = document.getElementById("metricDeltaZ");
-const metricMag = document.getElementById("metricMag");
+const metricNoiseFloor = document.getElementById("metricNoiseFloor");
 const metricGyro = document.getElementById("metricGyro");
 const metricEvent = document.getElementById("metricEvent");
 
@@ -67,6 +64,18 @@ const btnTare = document.getElementById("btnTare");
 const btnPause = document.getElementById("btnPause");
 const btnClear = document.getElementById("btnClear");
 
+// Lesson 3 DSP inspector DOM
+const countAccepted = document.getElementById("countAccepted");
+const countRejected = document.getElementById("countRejected");
+const snapshotTitle = document.getElementById("snapshotTitle");
+const snapshotMeta = document.getElementById("snapshotMeta");
+const sliderThreshold = document.getElementById("sliderThreshold");
+const valThreshold = document.getElementById("valThreshold");
+const sliderCrest = document.getElementById("sliderCrest");
+const valCrest = document.getElementById("valCrest");
+const eventLog = document.getElementById("eventLog");
+const btnClearLog = document.getElementById("btnClearLog");
+
 const phoneOutline = document.getElementById("phoneOutline");
 const deskRipple = document.getElementById("deskRipple");
 const zoneEls = {
@@ -75,16 +84,22 @@ const zoneEls = {
   right: document.getElementById("zoneRight"),
 };
 
-// Keep Canvas sharp on HiDPI / Retina Windows displays
-function resizeCanvas() {
-  const rect = canvas.getBoundingClientRect();
+// Keep both Canvases sharp on HiDPI displays
+function resizeCanvasEl(el, context) {
+  const rect = el.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.floor(rect.width * dpr);
-  canvas.height = Math.floor(rect.height * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  el.width = Math.floor(rect.width * dpr);
+  el.height = Math.floor(rect.height * dpr);
+  context.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
-window.addEventListener("resize", resizeCanvas);
-resizeCanvas();
+
+function resizeAllCanvases() {
+  resizeCanvasEl(canvas, ctx);
+  resizeCanvasEl(snapshotCanvas, snapCtx);
+  drawSnapshot(lastSnapshot);
+}
+window.addEventListener("resize", resizeAllCanvases);
+resizeAllCanvases();
 
 // Load laptop Wi-Fi IP for the Phone Setup panel
 async function loadNetworkInfo() {
@@ -115,14 +130,59 @@ btnCopyIp.addEventListener("click", async () => {
   }
 });
 
-// Start a fresh resting baseline calibration (cancels gravity + camera-bump tilt)
-function startTare() {
-  tareRemaining = TARE_SAMPLES;
-  tareSum = { x: 0.0, y: 0.0, z: 0.0 };
-  baselineHint.textContent = "Calibrating resting desk baseline… keep desk still for 0.3s";
+// Send Tare / Zero Flat directly to the server's DSP baseline filter
+btnTare.addEventListener("click", async () => {
+  baselineHint.textContent = "Re-zeroing server DSP baseline… keep desk still for 0.3s";
+  try {
+    await fetch("/api/dsp/reset", { method: "POST" });
+    setTimeout(() => {
+      baselineHint.textContent = "Server EMA high-pass filter continuously removes gravity & camera-bump tilt.";
+    }, 600);
+  } catch {
+    baselineHint.textContent = "Could not reach server to reset baseline.";
+  }
+});
+
+// Live DSP sensitivity sliders
+let configTimer = null;
+function pushDspConfig() {
+  valThreshold.textContent = `${parseFloat(sliderThreshold.value).toFixed(2)} m/s²`;
+  valCrest.textContent = `${parseFloat(sliderCrest.value).toFixed(2)}×`;
+
+  clearTimeout(configTimer);
+  configTimer = setTimeout(async () => {
+    try {
+      await fetch("/api/dsp/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threshold: parseFloat(sliderThreshold.value),
+          min_crest: parseFloat(sliderCrest.value),
+        }),
+      });
+    } catch {
+      // Ignore transient network errors
+    }
+  }, 120);
 }
 
-btnTare.addEventListener("click", startTare);
+sliderThreshold.addEventListener("input", pushDspConfig);
+sliderCrest.addEventListener("input", pushDspConfig);
+
+function syncDspUI(dsp) {
+  if (!dsp) return;
+  countAccepted.textContent = dsp.accepted_count ?? 0;
+  countRejected.textContent = dsp.rejected_count ?? 0;
+  if (typeof dsp.noise_floor === "number") {
+    metricNoiseFloor.textContent = dsp.noise_floor.toFixed(3);
+  }
+  if (dsp.config) {
+    sliderThreshold.value = dsp.config.threshold;
+    valThreshold.textContent = `${Number(dsp.config.threshold).toFixed(2)} m/s²`;
+    sliderCrest.value = dsp.config.min_crest;
+    valCrest.textContent = `${Number(dsp.config.min_crest).toFixed(2)}×`;
+  }
+}
 
 // Switch between Accelerometer and Gyroscope canvas modes
 function setViewMode(mode) {
@@ -131,7 +191,7 @@ function setViewMode(mode) {
   modeGyro.classList.toggle("active", mode === "gyro");
   chartTitle.textContent =
     mode === "accel"
-      ? "3-Axis Accelerometer Seismograph (m/s²)"
+      ? "3-Axis Accelerometer Seismograph (High-Pass Filtered)"
       : "3-Axis Gyroscope Seismograph (rad/s)";
 }
 
@@ -150,19 +210,14 @@ btnClear.addEventListener("click", () => {
   gyroX.fill(0);
   gyroY.fill(0);
   gyroZ.fill(0);
-  metricEvent.textContent = "Idle";
 });
 
-// Visual desk impact feedback
-function triggerVisualImpact(label, zone) {
-  const now = performance.now();
-  if (label) {
-    metricEvent.textContent = label;
-  }
+btnClearLog.addEventListener("click", () => {
+  eventLog.innerHTML = `<div class="event-empty">Log cleared. Knock on your desk to capture a fresh 250 ms window!</div>`;
+});
 
-  if (now - lastRippleTime < 220) return;
-  lastRippleTime = now;
-
+// Trigger desk ripple on a verified desk impact
+function triggerDeskRipple(zone) {
   pulseDot.classList.add("spike");
   phoneOutline.classList.add("vibrate");
   setTimeout(() => {
@@ -179,29 +234,135 @@ function triggerVisualImpact(label, zone) {
   setTimeout(() => targetZone.classList.remove("active"), 380);
 }
 
-// Push an incoming sensor frame into our circular buffers
-function pushSample(frame) {
-  // Auto-tare collects the first TARE_SAMPLES frames to lock in resting gravity + tilt
-  if (tareRemaining > 0) {
-    tareSum.x += frame.ax;
-    tareSum.y += frame.ay;
-    tareSum.z += frame.az;
-    tareRemaining -= 1;
+// Draw the frozen 250 ms captured impact window on the Lesson 3 inspector canvas
+function drawSnapshot(event) {
+  const width = snapshotCanvas.clientWidth;
+  const height = snapshotCanvas.clientHeight;
+  const midY = height / 2;
 
-    if (tareRemaining === 0) {
-      baseline = {
-        x: tareSum.x / TARE_SAMPLES,
-        y: tareSum.y / TARE_SAMPLES,
-        z: tareSum.z / TARE_SAMPLES,
-      };
-      baselineHint.textContent =
-        `Resting baseline locked: (${baseline.x.toFixed(2)}, ${baseline.y.toFixed(2)}, ${baseline.z.toFixed(2)}) m/s² — gravity & tilt removed.`;
-    }
+  snapCtx.fillStyle = "#070b13";
+  snapCtx.fillRect(0, 0, width, height);
+
+  // Center line
+  snapCtx.strokeStyle = "#1f2e47";
+  snapCtx.lineWidth = 1;
+  snapCtx.beginPath();
+  snapCtx.moveTo(0, midY);
+  snapCtx.lineTo(width, midY);
+  snapCtx.stroke();
+
+  if (!event || !event.waveform || !event.waveform.dz.length) {
+    snapCtx.fillStyle = "#5c7091";
+    snapCtx.font = "12px Segoe UI, sans-serif";
+    snapCtx.textAlign = "center";
+    snapCtx.fillText("Waiting for a 250 ms impact capture…", width / 2, midY - 6);
+    snapCtx.textAlign = "left";
+    return;
   }
 
-  const dx = frame.ax - baseline.x;
-  const dy = frame.ay - baseline.y;
-  const dz = frame.az - baseline.z;
+  const { dx, dy, dz } = event.waveform;
+  const n = dz.length;
+
+  // Auto-scale Y range cleanly to fit the captured impact
+  let maxVal = 2.0;
+  for (let i = 0; i < n; i++) {
+    maxVal = Math.max(maxVal, Math.abs(dx[i]), Math.abs(dy[i]), Math.abs(dz[i]));
+  }
+  const yRange = maxVal * 1.15;
+  const scaleY = (height * 0.44) / yRange;
+
+  // Vertical dashed trigger marker (separating 50 ms pre-trigger from 200 ms ringing)
+  const trigIdx = Math.min(Math.max(event.trigger_index || 0, 0), Math.max(n - 1, 1));
+  const trigX = (trigIdx / Math.max(n - 1, 1)) * width;
+  snapCtx.save();
+  snapCtx.setLineDash([4, 4]);
+  snapCtx.strokeStyle = event.accepted ? "rgba(52, 211, 153, 0.65)" : "rgba(251, 191, 36, 0.65)";
+  snapCtx.beginPath();
+  snapCtx.moveTo(trigX, 0);
+  snapCtx.lineTo(trigX, height);
+  snapCtx.stroke();
+  snapCtx.restore();
+
+  function plotSeries(arr, color, lw) {
+    snapCtx.beginPath();
+    snapCtx.strokeStyle = color;
+    snapCtx.lineWidth = lw;
+    for (let i = 0; i < n; i++) {
+      const x = (i / Math.max(n - 1, 1)) * width;
+      const y = midY - arr[i] * scaleY;
+      if (i === 0) snapCtx.moveTo(x, y);
+      else snapCtx.lineTo(x, y);
+    }
+    snapCtx.stroke();
+  }
+
+  plotSeries(dx, "#38bdf8", 1.5);
+  plotSeries(dy, "#fbbf24", 1.5);
+  plotSeries(dz, "#34d399", 2.2);
+
+  // Labels
+  snapCtx.fillStyle = "#647a9c";
+  snapCtx.font = "10px Consolas, monospace";
+  snapCtx.fillText(`±${yRange.toFixed(1)} m/s²`, 8, 15);
+  snapCtx.fillText("TRIGGER", Math.min(trigX + 5, width - 54), 15);
+}
+
+// Handle a completed 250 ms DSP impact_event from the server
+function handleImpactEvent(ev) {
+  lastSnapshot = ev;
+  drawSnapshot(ev);
+
+  const m = ev.metrics;
+  if (ev.counts) {
+    countAccepted.textContent = ev.counts.accepted;
+    countRejected.textContent = ev.counts.rejected;
+    metricNoiseFloor.textContent = ev.counts.noise_floor.toFixed(3);
+  }
+
+  snapshotTitle.textContent = ev.accepted
+    ? `#${ev.id} — VALID IMPACT (Peak ${m.peak_mag.toFixed(2)} m/s²)`
+    : `#${ev.id} — REJECTED NOISE`;
+  snapshotMeta.textContent = `${m.duration_ms.toFixed(0)} ms • ${m.sample_count} samples • Crest ${m.crest_factor.toFixed(2)}×`;
+
+  // Update top verdict card + Desk ripple ONLY on valid desk impacts
+  metricEvent.classList.remove("valid", "rejected");
+  if (ev.accepted) {
+    metricEvent.textContent = `VALID (${m.peak_mag.toFixed(1)} m/s²)`;
+    metricEvent.classList.add("valid");
+    triggerDeskRipple("center");
+  } else {
+    metricEvent.textContent = "Filtered Noise";
+    metricEvent.classList.add("rejected");
+  }
+
+  // Prepend to Recent Captures log (keep newest 6)
+  const emptyEl = eventLog.querySelector(".event-empty");
+  if (emptyEl) emptyEl.remove();
+
+  const item = document.createElement("div");
+  item.className = `event-item ${ev.accepted ? "valid" : "rejected"}`;
+  item.innerHTML = `
+    <div class="event-top">
+      <span class="event-tag">${ev.accepted ? "VALID IMPACT" : "REJECTED"}</span>
+      <span class="snapshot-meta">#${ev.id} • ${m.duration_ms.toFixed(0)} ms</span>
+    </div>
+    <div class="event-reason">${ev.reason}</div>
+    <div class="event-metrics">
+      Peak: ${m.peak_mag.toFixed(2)} | RMS: ${m.rms_mag.toFixed(2)} | Crest: ${m.crest_factor.toFixed(2)}× | Z-Ratio: ${m.z_dominance.toFixed(2)} | Gyro: ${m.gyro_peak.toFixed(2)}
+    </div>
+  `;
+  eventLog.prepend(item);
+  while (eventLog.children.length > 6) {
+    eventLog.lastElementChild.remove();
+  }
+}
+
+// Push a live sensor frame into the rolling seismograph buffers
+function pushSample(frame) {
+  // Use the server's EMA high-pass filtered dx/dy/dz directly
+  const dx = typeof frame.dx === "number" ? frame.dx : frame.ax;
+  const dy = typeof frame.dy === "number" ? frame.dy : frame.ay;
+  const dz = typeof frame.dz === "number" ? frame.dz : frame.az - 9.81;
   const mag = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
   const gx = frame.gx || 0;
@@ -221,40 +382,29 @@ function pushSample(frame) {
     writeIndex = (writeIndex + 1) % BUFFER_SIZE;
   }
 
-  // Update telemetry readouts
   metricHz.textContent = Math.round(frame.hz || 0);
   metricDeltaZ.textContent = (dz >= 0 ? "+" : "") + dz.toFixed(2);
-  metricMag.textContent = mag.toFixed(2);
   metricGyro.textContent = gyroMag.toFixed(3);
+  if (typeof frame.noise_floor === "number") {
+    metricNoiseFloor.textContent = frame.noise_floor.toFixed(3);
+  }
 
   const energyPct = Math.min(100, (mag / 10) * 100);
   energyFill.style.width = `${energyPct.toFixed(1)}%`;
   energyReadout.textContent = `${mag.toFixed(2)} m/s²`;
-
-  if (frame.sim_event) {
-    triggerVisualImpact(frame.sim_event.label, frame.sim_event.zone);
-  } else if (tareRemaining === 0 && mag >= IMPACT_THRESHOLD) {
-    triggerVisualImpact(`Knock (${mag.toFixed(1)} m/s²)`, "center");
-  }
 }
 
-let wasSensorConnected = false;
-
-function updateSensorStatus(connected, source) {
+function updateSensorStatus(connected, source, dsp) {
   if (connected) {
     sensorPill.classList.add("online");
     sensorPill.classList.remove("offline");
     sensorStatusText.textContent = `Sensor: ${source || "Connected"}`;
-    // Auto-tare whenever a new phone/sensor starts streaming
-    if (!wasSensorConnected) {
-      startTare();
-    }
   } else {
     sensorPill.classList.remove("online");
     sensorStatusText.textContent = "No Sensor Connected";
     metricHz.textContent = "0";
   }
-  wasSensorConnected = connected;
+  syncDspUI(dsp);
 }
 
 // WebSocket connection with automatic reconnect
@@ -273,8 +423,10 @@ function connectDashboard() {
     const msg = JSON.parse(event.data);
     if (msg.type === "sensor_frame") {
       pushSample(msg);
+    } else if (msg.type === "impact_event") {
+      handleImpactEvent(msg);
     } else if (msg.type === "status") {
-      updateSensorStatus(msg.sensor_connected, msg.sensor_source);
+      updateSensorStatus(msg.sensor_connected, msg.sensor_source, msg.dsp);
     }
   });
 
@@ -282,7 +434,7 @@ function connectDashboard() {
     serverPill.classList.remove("online");
     serverPill.classList.add("offline");
     serverStatusText.textContent = "Reconnecting…";
-    updateSensorStatus(false, null);
+    updateSensorStatus(false, null, null);
     setTimeout(connectDashboard, 1500);
   });
 }

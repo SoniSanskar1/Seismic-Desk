@@ -24,6 +24,8 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from server.dsp import ImpactDetector
+
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 UDP_PORT = 5555
 
@@ -53,6 +55,8 @@ class SeismicHub:
         self._packet_times: deque[float] = deque()
         # Remember latest gyroscope reading so batched sensors stay aligned
         self.latest_gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        # Lesson 3: Real-time DSP Impact Detector & Noise Filter
+        self.detector = ImpactDetector()
 
     @property
     def sensor_connected(self) -> bool:
@@ -76,6 +80,7 @@ class SeismicHub:
             "sensor_source": self.sensor_source if active else None,
             "dashboards": len(self.dashboards),
             "sample_rate_hz": float(len(self._packet_times)) if active else 0.0,
+            "dsp": self.detector.stats(),
         }
 
     async def connect_dashboard(self, ws: WebSocket) -> None:
@@ -108,6 +113,8 @@ class SeismicHub:
         was_connected = self.sensor_connected
         self.last_push_packet_time = time.monotonic()
         if not was_connected or self.sensor_source != source:
+            if not was_connected:
+                self.detector.reset_baseline()
             self.sensor_source = source
             self._last_broadcast_connected = True
             await self.broadcast(self.status_payload())
@@ -134,23 +141,39 @@ class SeismicHub:
         source: str,
         sim_event: dict[str, Any] | None = None,
     ) -> None:
-        """Normalize and broadcast a single accelerometer + gyroscope frame."""
+        """Normalize, run Lesson 3 DSP filter, and broadcast sensor frame + impact events."""
         hz = self.record_packet()
+        (dx, dy, dz), impact_event = self.detector.process_sample(
+            ax=ax,
+            ay=ay,
+            az=az,
+            gx=gx,
+            gy=gy,
+            gz=gz,
+            ts_ms=ts_ms,
+        )
         frame: dict[str, Any] = {
             "type": "sensor_frame",
             "ts": ts_ms,
             "ax": ax,
             "ay": ay,
             "az": az,
+            "dx": round(dx, 4),
+            "dy": round(dy, 4),
+            "dz": round(dz, 4),
             "gx": gx,
             "gy": gy,
             "gz": gz,
             "hz": hz,
+            "noise_floor": round(self.detector.noise_floor, 4),
             "source": source,
         }
         if sim_event:
             frame["sim_event"] = sim_event
         await self.broadcast(frame)
+
+        if impact_event is not None:
+            await self.broadcast(impact_event)
 
 
 hub = SeismicHub()
@@ -318,7 +341,7 @@ async def lifespan(_app: FastAPI):
             udp_transport.close()
 
 
-app = FastAPI(title="Seismic Desk Server", version="0.2.1 (Lesson 2 — HyperIMU UDP)", lifespan=lifespan)
+app = FastAPI(title="Seismic Desk Server", version="0.3.0 (Lesson 3 — DSP Impact Detector)", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -340,10 +363,34 @@ async def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "project": "Seismic Desk",
-        "lesson": 2,
+        "lesson": 3,
         "udp_port": UDP_PORT,
         **hub.status_payload(),
     }
+
+
+@app.get("/api/dsp/config")
+async def get_dsp_config() -> dict[str, Any]:
+    """Return current DSP detector configuration and live counters."""
+    return hub.detector.stats()
+
+
+@app.post("/api/dsp/config")
+async def update_dsp_config(request: Request) -> dict[str, Any]:
+    """Update DSP sensitivity/sharpness parameters live from the dashboard."""
+    body = await request.json()
+    hub.detector.update_config(body if isinstance(body, dict) else {})
+    stats = hub.detector.stats()
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "dsp": stats}
+
+
+@app.post("/api/dsp/reset")
+async def reset_dsp_baseline() -> dict[str, Any]:
+    """Re-zero the server-side gravity/tilt baseline (Tare / Zero Flat)."""
+    hub.detector.reset_baseline()
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "dsp": hub.detector.stats()}
 
 
 @app.get("/api/network-info")
@@ -429,6 +476,7 @@ async def sensor_socket(ws: WebSocket) -> None:
     hub._last_broadcast_connected = True
     hub.sensor_source = "unknown-sensor"
     hub._packet_times.clear()
+    hub.detector.reset_baseline()
     await hub.broadcast(hub.status_payload())
 
     try:

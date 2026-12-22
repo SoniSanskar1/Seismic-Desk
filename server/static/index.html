@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Seismic Desk — Live Seismograph (Lesson 2)</title>
+  <title>Seismic Desk — DSP Impact Detector (Lesson 3)</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -14,7 +14,7 @@
         <div class="brand-dot" id="pulseDot"></div>
         <div>
           <h1>Seismic Desk</h1>
-          <span class="subtitle">Lesson 2 • Redmi Note 8 Pro Live Wi-Fi Streaming</span>
+          <span class="subtitle">Lesson 3 • DSP Impact Detector &amp; 250 ms Noise Filter</span>
         </div>
       </div>
 
@@ -31,8 +31,8 @@
       </div>
     </header>
 
-    <!-- Lesson 2: Connect Phone Card (HyperIMU Free UDP) -->
-    <section class="panel setup-panel" id="setupPanel">
+    <!-- Collapsible Phone Setup Card (HyperIMU Free UDP) -->
+    <section class="panel setup-panel hidden" id="setupPanel">
       <div class="panel-header">
         <div>
           <h2>Connect Your Redmi Note 8 Pro (HyperIMU • Free UDP)</h2>
@@ -64,7 +64,7 @@
           <span class="step-num">3</span>
           <div>
             <strong>Lay Flat &amp; Stream!</strong>
-            <p class="hint">Place your phone flat on the desk, tap the <strong>Play</strong> button in HyperIMU, then click <strong>Tare / Zero Flat</strong> below to cancel camera-bump tilt.</p>
+            <p class="hint">Place your phone flat on the desk, tap <strong>Play</strong> in HyperIMU, then click <strong>Tare / Zero Flat</strong> below if needed.</p>
           </div>
         </div>
       </div>
@@ -81,25 +81,25 @@
         <div class="metric-value accent-z"><span id="metricDeltaZ">0.00</span> <small>m/s²</small></div>
       </div>
       <div class="metric-card">
-        <span class="metric-label">Accel Vibration |Δa|</span>
-        <div class="metric-value"><span id="metricMag">0.00</span> <small>m/s²</small></div>
+        <span class="metric-label">Noise Floor</span>
+        <div class="metric-value"><span id="metricNoiseFloor">0.00</span> <small>m/s²</small></div>
       </div>
       <div class="metric-card">
         <span class="metric-label">Gyro Rotation |ω|</span>
         <div class="metric-value accent-gyro"><span id="metricGyro">0.000</span> <small>rad/s</small></div>
       </div>
       <div class="metric-card">
-        <span class="metric-label">Last Detected Pulse</span>
-        <div class="metric-value metric-event" id="metricEvent">Idle</div>
+        <span class="metric-label">Last DSP Verdict</span>
+        <div class="metric-value metric-event" id="metricEvent">Listening…</div>
       </div>
     </section>
 
-    <!-- Main Seismograph Canvas -->
+    <!-- Main Live Seismograph Canvas -->
     <section class="panel seismograph-panel">
       <div class="panel-header">
         <div>
-          <h2 id="chartTitle">3-Axis Accelerometer Seismograph</h2>
-          <p class="hint" id="baselineHint">Resting baseline: auto-calibrating on connect (cancels gravity &amp; camera-bump tilt).</p>
+          <h2 id="chartTitle">3-Axis Accelerometer Seismograph (High-Pass Filtered)</h2>
+          <p class="hint" id="baselineHint">Server EMA high-pass filter continuously removes gravity &amp; camera-bump tilt.</p>
         </div>
 
         <div class="controls">
@@ -129,12 +129,70 @@
       </div>
     </section>
 
+    <!-- Lesson 3: DSP Impact Detector & 250 ms Capture Inspector -->
+    <section class="panel dsp-panel">
+      <div class="panel-header">
+        <div>
+          <h2>DSP Impact Detector &amp; 250 ms Capture Inspector</h2>
+          <p class="hint">Captures 50 ms pre-trigger + 200 ms ringing, then uses Crest Factor &amp; Gyroscope to reject typing, hums, and phone handling.</p>
+        </div>
+        <div class="dsp-counters">
+          <span class="badge badge-ok">Valid Impacts: <strong id="countAccepted">0</strong></span>
+          <span class="badge badge-warn">Rejected Noise: <strong id="countRejected">0</strong></span>
+        </div>
+      </div>
+
+      <div class="dsp-grid">
+        <!-- Left: 250 ms Snapshot Canvas + Sliders -->
+        <div class="dsp-left">
+          <div class="snapshot-header">
+            <span class="snapshot-title" id="snapshotTitle">Waiting for first impact…</span>
+            <span class="snapshot-meta" id="snapshotMeta">50 ms pre + 200 ms post</span>
+          </div>
+          <div class="snapshot-wrap">
+            <canvas id="snapshotCanvas"></canvas>
+          </div>
+
+          <div class="sliders-grid">
+            <div class="slider-card">
+              <div class="slider-top">
+                <label for="sliderThreshold">Impact Threshold</label>
+                <span id="valThreshold">1.25 m/s²</span>
+              </div>
+              <input type="range" id="sliderThreshold" min="0.4" max="5.0" step="0.05" value="1.25" />
+              <span class="slider-hint">Raise to ignore soft typing; lower for light fingernail taps.</span>
+            </div>
+
+            <div class="slider-card">
+              <div class="slider-top">
+                <label for="sliderCrest">Sharpness (Crest Factor)</label>
+                <span id="valCrest">1.75×</span>
+              </div>
+              <input type="range" id="sliderCrest" min="1.1" max="3.2" step="0.05" value="1.75" />
+              <span class="slider-hint">Peak / RMS ratio. Sharp knocks score 2.2–4.5×; hums score &lt; 1.6×.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Live Event Verdict Log -->
+        <div class="dsp-right">
+          <div class="log-header">
+            <span>Recent 250 ms Captures</span>
+            <button id="btnClearLog" class="btn btn-small btn-ghost">Clear Log</button>
+          </div>
+          <div class="event-log" id="eventLog">
+            <div class="event-empty">Knock on your desk or type on your keyboard to test the DSP noise filter!</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Desk Surface Preview -->
     <section class="panel desk-panel">
       <div class="panel-header">
         <div>
           <h2>Desk Surface Preview</h2>
-          <p class="hint">Try knocking near the phone — watch the waveform &amp; desk ripple react in real time! (Zone ML arrives in Lesson 5)</p>
+          <p class="hint">Now ripples ONLY on server-verified <strong>Valid Impacts</strong> (noise &amp; phone pick-ups are ignored). Left/Center/Right ML unlocks in Lesson 5!</p>
         </div>
         <span class="badge">Redmi Note 8 Pro (Flat)</span>
       </div>

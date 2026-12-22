@@ -231,11 +231,19 @@ h1 {
 }
 
 .metric-event {
-  font-size: 0.96rem;
+  font-size: 0.92rem;
   color: var(--accent-x);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.metric-event.valid {
+  color: var(--ok);
+}
+
+.metric-event.rejected {
+  color: var(--warn);
 }
 
 .accent-z {
@@ -282,6 +290,18 @@ h1 {
   border: 1px solid #263a5c;
   color: var(--accent-x);
   font-family: "Cascadia Code", "Consolas", monospace;
+}
+
+.badge-ok {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.35);
+  color: var(--ok);
+}
+
+.badge-warn {
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.35);
+  color: var(--warn);
 }
 
 /* Controls */
@@ -363,10 +383,10 @@ h1 {
   background: transparent;
 }
 
-/* Canvas */
+/* Main Canvas */
 .canvas-wrap {
   width: 100%;
-  height: 290px;
+  height: 260px;
   background: #070b13;
   border: 1px solid #1b2638;
   border-radius: 10px;
@@ -415,13 +435,185 @@ h1 {
   transition: width 0.06s linear;
 }
 
+/* Lesson 3: DSP Inspector Panel */
+.dsp-counters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsp-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 880px) {
+  .dsp-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.snapshot-header,
+.log-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 0.82rem;
+}
+
+.snapshot-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.snapshot-meta {
+  color: var(--muted);
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.76rem;
+}
+
+.snapshot-wrap {
+  width: 100%;
+  height: 170px;
+  background: #070b13;
+  border: 1px solid #1b2638;
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+#snapshotCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.sliders-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 600px) {
+  .sliders-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.slider-card {
+  background: #0b1220;
+  border: 1px solid #1c2a42;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slider-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8rem;
+}
+
+.slider-top label {
+  font-weight: 600;
+}
+
+.slider-top span {
+  font-family: "Cascadia Code", "Consolas", monospace;
+  color: var(--accent-x);
+}
+
+.slider-card input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent-z);
+  cursor: pointer;
+}
+
+.slider-hint {
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.event-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 295px;
+  overflow-y: auto;
+}
+
+.event-empty {
+  background: #0b1220;
+  border: 1px dashed #223350;
+  border-radius: 10px;
+  padding: 24px 14px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.event-item {
+  background: #0b1220;
+  border: 1px solid #1e2d45;
+  border-left: 3px solid var(--ok);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.event-item.rejected {
+  border-left-color: var(--warn);
+  opacity: 0.9;
+}
+
+.event-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
+.event-tag {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  color: var(--ok);
+}
+
+.event-item.rejected .event-tag {
+  background: rgba(251, 191, 36, 0.16);
+  color: var(--warn);
+}
+
+.event-reason {
+  font-size: 0.79rem;
+  color: var(--text);
+}
+
+.event-metrics {
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
 /* Desk Surface Preview */
 .desk-surface {
   position: relative;
   display: grid;
   grid-template-columns: 1fr 1.15fr 1fr;
   gap: 12px;
-  min-height: 150px;
+  min-height: 145px;
   padding: 14px;
   background: linear-gradient(135deg, #161f2e 0%, #101724 100%);
   border: 1px solid #23324a;

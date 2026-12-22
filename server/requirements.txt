@@ -1,5 +1,7 @@
 # Lesson 1 — Seismic Server & Real-Time WebSocket Streaming
-# (We will add numpy, scipy, scikit-learn, and pyautogui in Lessons 3–6!)
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 websockets>=13.0
+
+# Lesson 3 — Digital Signal Processing (Impact Detector & Noise Filter)
+numpy>=1.26.0
