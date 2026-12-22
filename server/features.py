@@ -58,13 +58,14 @@ FEATURE_NAMES: list[str] = [
     "band_mid_ratio",
     "band_high_ratio",
     "zcr",
-    # Synchronized Audio Fusion (0.0 when mic is off; rich acoustic clues when mic is on!)
+    # Synchronized Audio Fusion (0.0 when mic is off; rich dual-mic clues when Redmi app / mic is on!)
     "audio_peak_rms",
     "audio_centroid_hz",
     "audio_low_ratio",
     "audio_mid_ratio",
     "audio_high_ratio",
     "audio_lr_diff",
+    "audio_itd_samples",
 ]
 
 
@@ -78,7 +79,8 @@ class AudioFrame:
     low_ratio: float
     mid_ratio: float
     high_ratio: float
-    lr_diff: float = 0.0  # Left-Right (or Redmi Top-Bottom dual-mic) balance in [-1, +1]
+    lr_diff: float = 0.0        # Left-Right (or Redmi Top-Bottom dual-mic) balance in [-1, +1]
+    itd_samples: float = 0.0    # Inter-Mic Time Delay in 48 kHz samples ([-25, +25]: Left vs Right compass!)
 
 
 @dataclass
@@ -102,6 +104,7 @@ class AudioRingBuffer:
         mid_ratio: float,
         high_ratio: float,
         lr_diff: float = 0.0,
+        itd_samples: float = 0.0,
         source: str = "mic",
     ) -> None:
         now = time.monotonic()
@@ -116,6 +119,7 @@ class AudioRingBuffer:
                 mid_ratio=float(mid_ratio),
                 high_ratio=float(high_ratio),
                 lr_diff=float(lr_diff),
+                itd_samples=float(itd_samples),
             )
         )
 
@@ -130,6 +134,7 @@ class AudioRingBuffer:
                 "audio_mid_ratio": 0.0,
                 "audio_high_ratio": 0.0,
                 "audio_lr_diff": 0.0,
+                "audio_itd_samples": 0.0,
             }
 
         cutoff = (time.monotonic() * 1000.0) - window_ms
@@ -147,6 +152,7 @@ class AudioRingBuffer:
             "audio_mid_ratio": round(loudest.mid_ratio, 3),
             "audio_high_ratio": round(loudest.high_ratio, 3),
             "audio_lr_diff": round(loudest.lr_diff, 3),
+            "audio_itd_samples": round(loudest.itd_samples, 2),
         }
 
 
@@ -328,6 +334,7 @@ def extract_fingerprint(
         "audio_mid_ratio": round(float(audio.get("audio_mid_ratio", 0.0)), 4),
         "audio_high_ratio": round(float(audio.get("audio_high_ratio", 0.0)), 4),
         "audio_lr_diff": round(float(audio.get("audio_lr_diff", 0.0)), 4),
+        "audio_itd_samples": round(float(audio.get("audio_itd_samples", 0.0)), 3),
     }
 
     return {

@@ -18,6 +18,7 @@ from typing import Any
 import joblib
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_selection import VarianceThreshold
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
@@ -206,6 +207,7 @@ class DeskClassifier:
             )
 
         pipe = Pipeline([
+            ("var", VarianceThreshold(threshold=0.0)),
             ("scaler", StandardScaler()),
             ("clf", clf),
         ])
@@ -225,8 +227,9 @@ class DeskClassifier:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         # Compute per-class scaled centroids & Out-of-Distribution (OOD) rejection radii
+        var_step: VarianceThreshold = pipe.named_steps["var"]
         scaler: StandardScaler = pipe.named_steps["scaler"]
-        X_scaled = scaler.transform(X)
+        X_scaled = scaler.transform(var_step.transform(X))
         centroids: dict[str, list[float]] = {}
         radii: dict[str, float] = {}
         for lbl in pipe.classes_:
@@ -234,19 +237,20 @@ class DeskClassifier:
             centroid = np.mean(cls_pts, axis=0)
             dists = np.linalg.norm(cls_pts - centroid, axis=1)
             max_d = float(np.max(dists)) if len(dists) else 4.0
-            # Allow natural tap variation while rejecting wild/unrelated movements
             radii[str(lbl)] = round(max(5.5, max_d * 1.55), 3)
             centroids[str(lbl)] = [float(v) for v in centroid]
 
-        # Extract top 5 most informative features (Random Forest feature_importances_)
+        # Extract top 5 most informative features mapped back to original FEATURE_NAMES
+        kept_indices = var_step.get_support(indices=True)
         top_feats: list[dict[str, Any]] = []
         if chosen == "rf" and hasattr(clf, "feature_importances_"):
             importances = clf.feature_importances_
             ranked = np.argsort(importances)[::-1][:5]
             for idx in ranked:
                 if importances[idx] > 0:
+                    orig_idx = int(kept_indices[int(idx)])
                     top_feats.append({
-                        "name": FEATURE_NAMES[int(idx)],
+                        "name": FEATURE_NAMES[orig_idx],
                         "weight": round(float(importances[idx]), 3),
                     })
 
@@ -292,13 +296,16 @@ class DeskClassifier:
         ood_distance = 0.0
         ood_limit = 999.0
         if best_label in self.class_centroids and best_label in self.class_radii:
+            var_step = self.pipeline.named_steps.get("var")
             scaler: StandardScaler = self.pipeline.named_steps["scaler"]
-            x_scaled = scaler.transform(X)[0]
+            X_in = var_step.transform(X) if var_step is not None else X
+            x_scaled = scaler.transform(X_in)[0]
             centroid = np.array(self.class_centroids[best_label], dtype=np.float64)
-            ood_distance = float(np.linalg.norm(x_scaled - centroid))
-            ood_limit = float(self.class_radii[best_label])
-            if ood_distance > ood_limit:
-                ood_rejected = True
+            if len(x_scaled) == len(centroid):
+                ood_distance = float(np.linalg.norm(x_scaled - centroid))
+                ood_limit = float(self.class_radii[best_label])
+                if ood_distance > ood_limit:
+                    ood_rejected = True
 
         confident = (best_conf >= CONFIDENCE_THRESHOLD) and (margin >= MIN_PROB_MARGIN) and (not ood_rejected)
         ignored_class = any(tok in best_label.lower() for tok in ("noise", "typing", "ignore", "mouse"))

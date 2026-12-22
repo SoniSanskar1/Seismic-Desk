@@ -1,0 +1,376 @@
+package com.seismicdesk.console
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.HandlerThread
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+data class ConsoleUiState(
+    val isStreaming: Boolean = false,
+    val imuHz: Int = 0,
+    val micMode: String = "Mic Off",
+    val isStereoMic: Boolean = false,
+    val audioRms: Float = 0f,
+    val audioCentroidHz: Int = 0,
+    val lrBalance: Float = 0f,
+    val itdSamples: Float = 0f,
+    val serverConnected: Boolean = false,
+    val lastPredictionLabel: String = "Ready",
+    val lastPredictionZone: String = "center",
+    val lastConfidencePct: Int = 0,
+    val lastActionText: String = "",
+    val statusMessage: String = "Lay phone landscape on desk & tap START",
+)
+
+/**
+ * Core hardware streaming engine for the Redmi Note 8 Pro:
+ *  1. Raw Accelerometer + Gyroscope at SENSOR_DELAY_FASTEST (200–400 Hz) -> UDP port 5555
+ *  2. 48 kHz Dual-Mic Stereo AudioRecord -> DualMicAnalyzer -> ws://<ip>:8000/ws/audio
+ *  3. Live Desk Prediction feedback -> ws://<ip>:8000/ws/dashboard
+ */
+class SeismicStreamer(context: Context) : SensorEventListener {
+
+    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val gyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+
+    private val _state = MutableStateFlow(ConsoleUiState())
+    val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
+
+    private val running = AtomicBoolean(false)
+    private val packetsThisSec = AtomicInteger(0)
+
+    @Volatile private var latestGx = 0f
+    @Volatile private var latestGy = 0f
+    @Volatile private var latestGz = 0f
+
+    private var sensorThread: HandlerThread? = null
+    private var udpExecutor = Executors.newSingleThreadExecutor()
+    private var udpSocket: DatagramSocket? = null
+    private var targetAddr: InetAddress? = null
+    private var targetUdpPort: Int = 5555
+
+    private var audioThread: Thread? = null
+    private var hzThread: Thread? = null
+
+    private val httpClient = OkHttpClient.Builder()
+        .pingInterval(15, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile private var audioWs: WebSocket? = null
+    @Volatile private var dashboardWs: WebSocket? = null
+
+    fun start(hostIp: String, httpPort: Int = 8000, udpPort: Int = 5555, enableMic: Boolean) {
+        if (running.getAndSet(true)) return
+
+        targetUdpPort = udpPort
+        packetsThisSec.set(0)
+        _state.update {
+            it.copy(
+                isStreaming = true,
+                statusMessage = "Streaming fastest IMU + Dual-Mic to $hostIp…",
+                lastPredictionLabel = "Listening…",
+                lastActionText = "",
+            )
+        }
+
+        // Open UDP socket off UI thread
+        udpExecutor.execute {
+            try {
+                targetAddr = InetAddress.getByName(hostIp.trim())
+                udpSocket = DatagramSocket()
+            } catch (e: Exception) {
+                _state.update { it.copy(statusMessage = "UDP error: ${e.message}") }
+            }
+        }
+
+        // 1. Register IMU sensors at maximum hardware rate (SENSOR_DELAY_FASTEST) on HandlerThread
+        val ht = HandlerThread("SeismicImuThread").apply { start() }
+        sensorThread = ht
+        val handler = Handler(ht.looper)
+
+        accelSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, handler)
+        }
+        gyroSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, handler)
+        }
+
+        // 2. Connect WebSockets for Dual-Mic audio stream + live prediction feedback
+        connectDashboardSocket(hostIp.trim(), httpPort)
+        if (enableMic) {
+            connectAudioSocket(hostIp.trim(), httpPort)
+            startDualMicThread()
+        } else {
+            _state.update { it.copy(micMode = "Mic Permission Needed", isStereoMic = false) }
+        }
+
+        // 3. 1-second Hz counter thread
+        hzThread = Thread {
+            while (running.get()) {
+                try {
+                    Thread.sleep(1000)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                val hz = packetsThisSec.getAndSet(0)
+                _state.update { it.copy(imuHz = hz) }
+            }
+        }.apply { start() }
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+
+        sensorManager.unregisterListener(this)
+        sensorThread?.quitSafely()
+        sensorThread = null
+
+        audioThread?.interrupt()
+        audioThread = null
+        hzThread?.interrupt()
+        hzThread = null
+
+        audioWs?.close(1000, "Stopped")
+        audioWs = null
+        dashboardWs?.close(1000, "Stopped")
+        dashboardWs = null
+
+        udpExecutor.execute {
+            udpSocket?.close()
+            udpSocket = null
+        }
+
+        _state.update {
+            it.copy(
+                isStreaming = false,
+                imuHz = 0,
+                serverConnected = false,
+                micMode = "Mic Off",
+                audioRms = 0f,
+                statusMessage = "Stopped — tap START to resume",
+            )
+        }
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        if (!running.get()) return
+        when (event.sensor.type) {
+            Sensor.TYPE_GYROSCOPE -> {
+                latestGx = event.values[0]
+                latestGy = event.values[1]
+                latestGz = event.values[2]
+            }
+            Sensor.TYPE_ACCELEROMETER -> {
+                val ax = event.values[0]
+                val ay = event.values[1]
+                val az = event.values[2]
+                val gx = latestGx
+                val gy = latestGy
+                val gz = latestGz
+                val ts = System.currentTimeMillis()
+
+                packetsThisSec.incrementAndGet()
+
+                // Compact native UDP line parsed directly by server/main.py ("SD,ts,ax,ay,az,gx,gy,gz")
+                val line = String.format(
+                    Locale.US,
+                    "SD,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                    ts, ax, ay, az, gx, gy, gz
+                )
+                udpExecutor.execute {
+                    val sock = udpSocket ?: return@execute
+                    val addr = targetAddr ?: return@execute
+                    try {
+                        val bytes = line.toByteArray(Charsets.UTF_8)
+                        sock.send(DatagramPacket(bytes, bytes.size, addr, targetUdpPort))
+                    } catch (_: Exception) {
+                        // Drop single UDP packet silently on transient Wi-Fi hiccup
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    private fun connectAudioSocket(hostIp: String, httpPort: Int) {
+        val req = Request.Builder().url("ws://$hostIp:$httpPort/ws/audio").build()
+        audioWs = httpClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                _state.update { it.copy(statusMessage = "Audio WS retrying (${t.message ?: "offline"})") }
+            }
+        })
+    }
+
+    private fun connectDashboardSocket(hostIp: String, httpPort: Int) {
+        val req = Request.Builder().url("ws://$hostIp:$httpPort/ws/dashboard").build()
+        dashboardWs = httpClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                _state.update { it.copy(serverConnected = true, statusMessage = "Connected to Seismic Server ($hostIp)") }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!text.contains("\"impact_event\"")) return
+                try {
+                    val msg = JSONObject(text)
+                    if (msg.optString("type") != "impact_event") return
+                    val pred = msg.optJSONObject("prediction") ?: return
+                    val act = msg.optJSONObject("action")
+
+                    val label = pred.optString("label", "impact")
+                    val confPct = (pred.optDouble("confidence", 0.0) * 100.0).toInt()
+                    val zone = pred.optString("zone", "center")
+                    val stateStr = pred.optString("gesture_state", "")
+                    val combo = pred.optInt("combo_count", 1)
+
+                    val niceTitle = when {
+                        pred.optBoolean("ood_rejected", false) -> "IGNORED (Unknown)"
+                        pred.optBoolean("ignored", false) -> "IGNORED (Noise)"
+                        stateStr == "armed" -> "${label.uppercase()} (1/2)"
+                        pred.optBoolean("triggered", false) -> {
+                            val mult = if (combo >= 2) " 2×" else ""
+                            "${label.uppercase()}$mult"
+                        }
+                        else -> "UNCERTAIN"
+                    }
+
+                    val actionText = if (act != null && act.optBoolean("fired", false)) {
+                        "PC: ${act.optString("action_label", "")}"
+                    } else {
+                        ""
+                    }
+
+                    _state.update {
+                        it.copy(
+                            lastPredictionLabel = niceTitle,
+                            lastPredictionZone = zone,
+                            lastConfidencePct = confPct,
+                            lastActionText = actionText,
+                        )
+                    }
+                } catch (_: Exception) {
+                    // Ignore malformed messages
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                _state.update { it.copy(serverConnected = false) }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                _state.update { it.copy(serverConnected = false, statusMessage = "Check laptop IP ($hostIp) & Wi-Fi") }
+            }
+        })
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startDualMicThread() {
+        audioThread = Thread {
+            val sampleRate = 48000
+            // Try CAMCORDER Stereo first: on Redmi Note 8 Pro (MIUI), this opens Top + Bottom dual mics!
+            val candidates = listOf(
+                Triple(MediaRecorder.AudioSource.CAMCORDER, AudioFormat.CHANNEL_IN_STEREO, "Dual-Mic Stereo 48kHz"),
+                Triple(MediaRecorder.AudioSource.UNPROCESSED, AudioFormat.CHANNEL_IN_STEREO, "Unprocessed Stereo 48kHz"),
+                Triple(MediaRecorder.AudioSource.MIC, AudioFormat.CHANNEL_IN_STEREO, "Mic Stereo 48kHz"),
+                Triple(MediaRecorder.AudioSource.MIC, AudioFormat.CHANNEL_IN_MONO, "Mono Mic 48kHz"),
+            )
+
+            var recorder: AudioRecord? = null
+            var isStereo = false
+            var label = "Mic Off"
+
+            for ((src, chCfg, name) in candidates) {
+                val minBuf = AudioRecord.getMinBufferSize(sampleRate, chCfg, AudioFormat.ENCODING_PCM_16BIT)
+                if (minBuf <= 0) continue
+                val rec = try {
+                    AudioRecord(src, sampleRate, chCfg, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, 8192))
+                } catch (_: Exception) {
+                    null
+                }
+                if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = rec
+                    isStereo = (chCfg == AudioFormat.CHANNEL_IN_STEREO)
+                    label = name
+                    break
+                } else {
+                    rec?.release()
+                }
+            }
+
+            if (recorder == null) {
+                _state.update { it.copy(micMode = "Mic Unavailable", isStereoMic = false) }
+                return@Thread
+            }
+
+            _state.update { it.copy(micMode = label, isStereoMic = isStereo) }
+            val chunkShorts = if (isStereo) 4096 else 2048 // 2048 frames ≈ 42.6 ms (~23 Hz updates)
+            val pcm = ShortArray(chunkShorts)
+
+            try {
+                recorder.startRecording()
+                while (running.get() && !Thread.currentThread().isInterrupted) {
+                    val read = recorder.read(pcm, 0, pcm.size)
+                    if (read <= 0) continue
+
+                    val feat = DualMicAnalyzer.analyze(pcm, read, sampleRate, isStereo)
+                    _state.update {
+                        it.copy(
+                            audioRms = feat.rms,
+                            audioCentroidHz = feat.centroidHz.toInt(),
+                            lrBalance = feat.lrDiff,
+                            itdSamples = feat.itdSamples,
+                        )
+                    }
+
+                    val json = JSONObject().apply {
+                        put("rms", feat.rms.toDouble())
+                        put("centroid_hz", feat.centroidHz.toDouble())
+                        put("low_ratio", feat.lowRatio.toDouble())
+                        put("mid_ratio", feat.midRatio.toDouble())
+                        put("high_ratio", feat.highRatio.toDouble())
+                        put("lr_diff", feat.lrDiff.toDouble())
+                        put("itd_samples", feat.itdSamples.toDouble())
+                        put("source", if (isStereo) "redmi-dual-mic" else "redmi-mono-mic")
+                    }.toString()
+
+                    audioWs?.send(json)
+                }
+            } catch (_: Exception) {
+                // Clean exit on stop
+            } finally {
+                try {
+                    recorder.stop()
+                } catch (_: Exception) {
+                }
+                recorder.release()
+            }
+        }.apply { start() }
+    }
+}

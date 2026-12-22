@@ -235,26 +235,24 @@ def _to_ms(raw_time: Any) -> int:
     return int(time.time() * 1000)
 
 
-def parse_hyperimu_line(line: str) -> tuple[int, float, float, float, float, float, float] | None:
+def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float, float, float, float] | None:
     """
-    Parse one HyperIMU UDP line (CSV or JSON) into:
-        (ts_ms, ax, ay, az, gx, gy, gz)
+    Parse one UDP IMU line (from our native Kotlin app or HyperIMU) into:
+        (source_tag, ts_ms, ax, ay, az, gx, gy, gz)
 
-    HyperIMU defaults to CSV floats, optionally prefixed by a timestamp:
-      - Accel only (3 values):           ax, ay, az
-      - Timestamp + Accel (4 values):    ts, ax, ay, az
-      - Accel + Gyro (6 values):         ax, ay, az, gx, gy, gz
-      - Timestamp + Accel + Gyro (7):    ts, ax, ay, az, gx, gy, gz
+    Supported formats:
+      - Native Kotlin app:               SD,ts_ms,ax,ay,az,gx,gy,gz
+      - HyperIMU CSV (3, 4, 6, 7 cols):  [ts,] ax, ay, az [, gx, gy, gz]
+      - JSON:                            {"source": "...", "ax": ..., ...}
     """
     cleaned = line.strip().rstrip("#,;")
     if not cleaned:
         return None
 
-    # Optional JSON mode in HyperIMU
+    # Optional JSON mode
     if cleaned.startswith("{"):
         try:
             obj = json.loads(cleaned)
-            # Support common keys if user switches HyperIMU to JSON format
             acc = obj.get("accelerometer") or obj.get("accel") or {}
             gyr = obj.get("gyroscope") or obj.get("gyro") or {}
             if isinstance(acc, list) and len(acc) >= 3:
@@ -270,12 +268,18 @@ def parse_hyperimu_line(line: str) -> tuple[int, float, float, float, float, flo
                 gy = float(obj.get("gy", gyr.get("y", 0.0)))
                 gz = float(obj.get("gz", gyr.get("z", 0.0)))
             ts_ms = _to_ms(obj.get("ts") or obj.get("timestamp"))
-            return ts_ms, ax, ay, az, gx, gy, gz
+            src = str(obj["source"]) if obj.get("source") else None
+            return src, ts_ms, ax, ay, az, gx, gy, gz
         except Exception:
             return None
 
-    # Standard HyperIMU CSV mode
+    # Standard CSV mode (with optional "SD," native Kotlin prefix)
     parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    source_tag: str | None = None
+    if parts and parts[0].upper() == "SD":
+        source_tag = "redmi-native"
+        parts = parts[1:]
+
     try:
         nums = [float(p) for p in parts]
     except ValueError:
@@ -298,13 +302,13 @@ def parse_hyperimu_line(line: str) -> tuple[int, float, float, float, float, flo
     else:
         gx, gy, gz = 0.0, 0.0, 0.0
 
-    return ts_ms, ax, ay, az, gx, gy, gz
+    return source_tag, ts_ms, ax, ay, az, gx, gy, gz
 
 
 class HyperIMUProtocol(asyncio.DatagramProtocol):
     """
-    Lightweight asyncio UDP receiver for HyperIMU (port 5555).
-    UDP has zero handshake overhead -> true <5 ms real-time latency over Wi-Fi!
+    Lightweight asyncio UDP receiver for Native Kotlin App & HyperIMU (port 5555).
+    UDP has zero handshake overhead -> true <5 ms real-time latency up to 400+ Hz!
     """
 
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -320,12 +324,13 @@ class HyperIMUProtocol(asyncio.DatagramProtocol):
             if not parsed:
                 continue
 
-            if self.logged_peer != peer_ip:
-                self.logged_peer = peer_ip
-                print(f"[HyperIMU UDP] Receiving live stream from {peer_ip} | sample: {line.strip()[:80]}")
+            source_tag, ts_ms, ax, ay, az, gx, gy, gz = parsed
+            source = f"{source_tag or 'hyperimu'} ({peer_ip})"
 
-            ts_ms, ax, ay, az, gx, gy, gz = parsed
-            source = f"hyperimu ({peer_ip})"
+            if self.logged_peer != source:
+                self.logged_peer = source
+                print(f"[UDP Sensor] Receiving live stream from {source} | sample: {line.strip()[:80]}")
+
             self.loop.create_task(self._forward(source, ts_ms, ax, ay, az, gx, gy, gz))
 
     async def _forward(
@@ -700,6 +705,7 @@ async def audio_socket(ws: WebSocket) -> None:
                 mid_ratio=float(pkt.get("mid_ratio", 0.0)),
                 high_ratio=float(pkt.get("high_ratio", 0.0)),
                 lr_diff=float(pkt.get("lr_diff", 0.0)),
+                itd_samples=float(pkt.get("itd_samples", 0.0)),
                 source=str(pkt.get("source") or "browser-mic"),
             )
             if not was_active:
