@@ -3,6 +3,7 @@ package com.seismicdesk.console
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -28,12 +29,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
-    private lateinit var streamer: SeismicStreamer
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keep screen on when in foreground; background Foreground Service takes over if you lock screen!
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        streamer = SeismicStreamer(this)
 
         setContent {
             MaterialTheme(
@@ -44,48 +43,48 @@ class MainActivity : ComponentActivity() {
                     secondary = Color(0xFF38BDF8),
                 )
             ) {
-                SeismicConsoleScreen(streamer = streamer)
+                SeismicConsoleScreen()
             }
         }
     }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        streamer.stop()
-    }
+    // Note: We intentionally do NOT stop SeismicForegroundService in onDestroy()
+    // so the phone keeps streaming seamlessly in the background or with the screen off!
 }
 
 @Composable
-fun SeismicConsoleScreen(streamer: SeismicStreamer) {
+fun SeismicConsoleScreen() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("seismic_prefs", Context.MODE_PRIVATE) }
     var hostIp by remember { mutableStateOf(prefs.getString("host_ip", "192.168.0.8") ?: "192.168.0.8") }
-    val ui by streamer.state.collectAsState()
+    val ui by SeismicForegroundService.state.collectAsState()
 
-    var hasMicPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasMicPermission = granted
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         prefs.edit().putString("host_ip", hostIp.trim()).apply()
-        streamer.start(hostIp = hostIp, enableMic = granted)
+        SeismicForegroundService.startService(context, hostIp = hostIp.trim(), enableMic = micGranted)
     }
 
     fun toggleStreaming() {
         if (ui.isStreaming) {
-            streamer.stop()
+            SeismicForegroundService.stopService(context)
         } else {
             prefs.edit().putString("host_ip", hostIp.trim()).apply()
-            if (hasMicPermission) {
-                streamer.start(hostIp = hostIp, enableMic = true)
+            val needed = mutableListOf<String>()
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (needed.isEmpty()) {
+                SeismicForegroundService.startService(context, hostIp = hostIp.trim(), enableMic = true)
             } else {
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                permissionLauncher.launch(needed.toTypedArray())
             }
         }
     }
@@ -112,7 +111,7 @@ fun SeismicConsoleScreen(streamer: SeismicStreamer) {
                 )
                 Column {
                     Text("SEISMIC DESK CONSOLE", color = Color(0xFFE5EDF8), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text("Redmi Note 8 Pro • Fastest IMU + 48 kHz Dual-Mic", color = Color(0xFF8A9BB5), fontSize = 12.sp)
+                    Text("Background Service Ready • Fastest IMU + 48 kHz Dual-Mic", color = Color(0xFF8A9BB5), fontSize = 12.sp)
                 }
             }
 
@@ -176,6 +175,13 @@ fun SeismicConsoleScreen(streamer: SeismicStreamer) {
                         )
                     )
                     Text(ui.statusMessage, color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    if (ui.isStreaming) {
+                        Text(
+                            "Safe to press Home or lock screen — streaming stays live!",
+                            color = Color(0xFF34D399),
+                            fontSize = 11.sp
+                        )
+                    }
                 }
 
                 // Live Audio & ITD Telemetry Row

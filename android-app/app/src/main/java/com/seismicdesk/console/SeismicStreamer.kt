@@ -53,13 +53,15 @@ data class ConsoleUiState(
  *  2. 48 kHz Dual-Mic Stereo AudioRecord -> DualMicAnalyzer -> ws://<ip>:8000/ws/audio
  *  3. Live Desk Prediction feedback -> ws://<ip>:8000/ws/dashboard
  */
-class SeismicStreamer(context: Context) : SensorEventListener {
+class SeismicStreamer(
+    context: Context,
+    private val _state: MutableStateFlow<ConsoleUiState> = MutableStateFlow(ConsoleUiState()),
+) : SensorEventListener {
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val gyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
-    private val _state = MutableStateFlow(ConsoleUiState())
     val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
 
     private val running = AtomicBoolean(false)
