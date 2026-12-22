@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Seismic Desk — DSP Impact Detector (Lesson 3)</title>
-  <link rel="stylesheet" href="/static/style.css?v=3.1" />
+  <link rel="stylesheet" href="/static/style.css?v=3.2" />
 </head>
 <body>
   <div class="app-shell">
@@ -157,19 +157,28 @@
             <div class="slider-card">
               <div class="slider-top">
                 <label for="sliderThreshold">Impact Threshold</label>
-                <span id="valThreshold">1.25 m/s²</span>
+                <span id="valThreshold">1.80 m/s²</span>
               </div>
-              <input type="range" id="sliderThreshold" min="0.4" max="5.0" step="0.05" value="1.25" />
-              <span class="slider-hint">Raise to ignore soft typing; lower for light fingernail taps.</span>
+              <input type="range" id="sliderThreshold" min="0.4" max="5.0" step="0.05" value="1.80" />
+              <span class="slider-hint">Raise to ignore mechanical keys; lower for light far-edge taps.</span>
             </div>
 
             <div class="slider-card">
               <div class="slider-top">
-                <label for="sliderCrest">Sharpness (Crest Factor)</label>
+                <label for="sliderCrest">Sharpness (Crest)</label>
                 <span id="valCrest">1.75×</span>
               </div>
               <input type="range" id="sliderCrest" min="1.1" max="3.2" step="0.05" value="1.75" />
-              <span class="slider-hint">Peak / RMS ratio. Sharp knocks score 2.2–4.5×; hums score &lt; 1.6×.</span>
+              <span class="slider-hint">Peak / RMS ratio. Sharp knocks score 2.2–4.5×; hums &lt; 1.6×.</span>
+            </div>
+
+            <div class="slider-card">
+              <div class="slider-top">
+                <label for="sliderZRatio">Vertical Z-Ratio</label>
+                <span id="valZRatio">1.10×</span>
+              </div>
+              <input type="range" id="sliderZRatio" min="0.0" max="3.0" step="0.05" value="1.10" />
+              <span class="slider-hint">Rejects sideways mechanical key waves (&lt;1.0×) while keeping knocks (2–5×).</span>
             </div>
           </div>
         </div>
@@ -218,6 +227,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=3.1"></script>
+  <script src="/static/app.js?v=3.2"></script>
 </body>
 </html>

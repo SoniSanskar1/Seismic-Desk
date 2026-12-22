@@ -492,11 +492,11 @@ h1 {
 
 .sliders-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 720px) {
   .sliders-grid {
     grid-template-columns: 1fr;
   }

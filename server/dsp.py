@@ -1,11 +1,12 @@
 """
-Seismic Desk — Lesson 3: DSP Impact Detector & Noise Filter
-============================================================
+Seismic Desk — DSP Impact Detector & Noise Filter
+==================================================
 Turns a raw, noisy stream of 6-axis sensor frames (ax, ay, az, gx, gy, gz)
 into clean, discrete 250 ms desk-impact events while rejecting:
-  - Earth's gravity & Redmi Note 8 Pro camera-bump tilt (EMA high-pass filter)
-  - Background hum / continuous vibration / rapid typing (Crest Factor filter)
-  - Picking up or sliding the phone (Gyroscope rotation guard)
+  - Earth's gravity & camera-bump tilt (EMA high-pass filter)
+  - Picking up, holding, OR placing the phone back down (Gyroscope + 1.5s Settle Guard)
+  - Mechanical keyboard typing (Z-dominance, threshold, and rapid typing-burst filter)
+  - Continuous hums / desk vibrations (Crest Factor sharpness filter)
   - Double-triggers from one ringing knock (Refractory cooldown)
 
 How a 250 ms impact window is captured:
@@ -26,10 +27,12 @@ import numpy as np
 class DSPConfig:
     """User-tunable DSP thresholds (adjustable live from the dashboard)."""
 
-    threshold: float = 1.25         # Min 3D vibration spike (m/s^2) to trigger capture
-    min_crest: float = 1.75         # Min peak/RMS sharpness ratio (rejects continuous hum/typing)
-    max_gyro_peak: float = 3.5      # Max rotation speed (rad/s); above this = phone picked up/moved
-    min_z_ratio: float = 0.35       # Min vertical-to-horizontal ratio for soft impacts
+    threshold: float = 1.80         # Min 3D vibration spike (m/s^2) — above typical mech-keyboard hits
+    min_crest: float = 1.75         # Min peak/RMS sharpness ratio (rejects continuous hums)
+    max_gyro_peak: float = 1.20     # Max rotation speed (rad/s); real knocks are <0.6, hand-moves >1.2
+    handling_gyro: float = 0.70     # Any gyro above this marks phone as "being handled"
+    settle_ms: float = 1500.0       # Quiet lock after phone is moved/placed back down
+    min_z_ratio: float = 1.10       # Vertical Z vs horizontal XY ratio for soft/medium hits (filters typing)
     pre_ms: float = 50.0            # History kept BEFORE trigger instant
     post_ms: float = 200.0          # Ringing captured AFTER trigger instant (total = 250 ms)
     cooldown_ms: float = 280.0      # Refractory period after capture so 1 knock = 1 event
@@ -60,6 +63,7 @@ class SamplePoint:
     gy: float
     gz: float
     mag: float
+    gyro_mag: float
 
 
 @dataclass
@@ -82,6 +86,8 @@ class ImpactDetector:
 
     # Pre-trigger rolling history (~600 ms buffer at 100 Hz)
     _history: deque[SamplePoint] = field(default_factory=lambda: deque(maxlen=120))
+    # Recent soft-trigger timestamps to detect rapid mechanical keyboard typing bursts
+    _recent_soft_hits: deque[float] = field(default_factory=lambda: deque(maxlen=10))
 
     # Capture state machine
     _capturing: bool = False
@@ -89,6 +95,8 @@ class ImpactDetector:
     _capture_samples: list[SamplePoint] = field(default_factory=list)
     _trigger_index: int = 0
     _cooldown_until_ms: float = 0.0
+    _handled_until_ms: float = 0.0
+    _was_handling_at_trigger: bool = False
 
     # Counters & recent history for dashboard telemetry (survives browser refresh)
     event_counter: int = 0
@@ -102,9 +110,12 @@ class ImpactDetector:
         self.noise_floor = 0.08
         self.warmup_left = 20
         self._history.clear()
+        self._recent_soft_hits.clear()
         self._capturing = False
         self._capture_samples.clear()
         self._cooldown_until_ms = 0.0
+        self._handled_until_ms = 0.0
+        self._was_handling_at_trigger = False
 
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         """Safely update tunable DSP parameters from the dashboard sliders."""
@@ -113,7 +124,9 @@ class ImpactDetector:
         if "min_crest" in updates:
             self.config.min_crest = float(np.clip(float(updates["min_crest"]), 1.0, 4.5))
         if "max_gyro_peak" in updates:
-            self.config.max_gyro_peak = float(np.clip(float(updates["max_gyro_peak"]), 0.5, 15.0))
+            self.config.max_gyro_peak = float(np.clip(float(updates["max_gyro_peak"]), 0.3, 15.0))
+        if "min_z_ratio" in updates:
+            self.config.min_z_ratio = float(np.clip(float(updates["min_z_ratio"]), 0.0, 4.0))
         if "cooldown_ms" in updates:
             self.config.cooldown_ms = float(np.clip(float(updates["cooldown_ms"]), 100.0, 1000.0))
         return self.config.to_dict()
@@ -153,6 +166,7 @@ class ImpactDetector:
         """
         now_ms = time.monotonic() * 1000.0
         raw_acc = np.array([ax, ay, az], dtype=np.float64)
+        gyro_mag = float(np.sqrt(gx * gx + gy * gy + gz * gz))
 
         # 1. Initialize baseline on first sample (handles 9.81 raw OR 0.0 linear accel)
         if self.baseline is None:
@@ -170,6 +184,12 @@ class ImpactDetector:
             self.warmup_left -= 1
             return (0.0, 0.0, 0.0), None
 
+        # Track phone handling (picking up, holding, tilting, or placing back down!)
+        if gyro_mag >= self.config.handling_gyro:
+            self._handled_until_ms = max(self._handled_until_ms, now_ms + self.config.settle_ms)
+            # Re-adapt gravity baseline quickly while phone orientation changes in hand
+            self.baseline = 0.82 * self.baseline + 0.18 * raw_acc
+
         sample = SamplePoint(
             t_ms=now_ms,
             dx=dx,
@@ -179,15 +199,15 @@ class ImpactDetector:
             gy=gy,
             gz=gz,
             mag=mag,
+            gyro_mag=gyro_mag,
         )
 
         # 3. If currently recording a 250 ms impact window, append and check completion
         if self._capturing:
             self._capture_samples.append(sample)
             elapsed = now_ms - self._capture_start_ms
-            # Wait until post_ms has elapsed (and collect at least 8 samples if slow rate)
             if elapsed >= self.config.post_ms and len(self._capture_samples) >= 8:
-                event = self._finalize_window(ts_ms or int(time.time() * 1000))
+                event = self._finalize_window(ts_ms or int(time.time() * 1000), now_ms)
                 self._capturing = False
                 self._capture_samples = []
                 self._cooldown_until_ms = now_ms + self.config.cooldown_ms
@@ -196,28 +216,31 @@ class ImpactDetector:
             return (dx, dy, dz), None
 
         # 4. Outside capture: gently track resting baseline & ambient noise floor
-        #    Only update EMA when quiet so a knock onset never corrupts the baseline!
         in_cooldown = now_ms < self._cooldown_until_ms
-        if not in_cooldown and mag < self.effective_threshold * 0.6:
+        in_settle = now_ms < self._handled_until_ms
+        if in_settle and mag < 2.0:
+            # Help the gravity baseline snap cleanly back to flat right after placing phone down
+            self.baseline = 0.85 * self.baseline + 0.15 * raw_acc
+        elif not in_cooldown and mag < self.effective_threshold * 0.6:
             a = self.config.ema_alpha
             self.baseline = (1.0 - a) * self.baseline + a * raw_acc
             self.noise_floor = 0.98 * self.noise_floor + 0.02 * mag
 
         # 5. Check trigger condition!
         if not in_cooldown and mag >= self.effective_threshold:
-            # Grab the last `pre_ms` (50 ms) from rolling history before the shock
             pre_cutoff = now_ms - self.config.pre_ms
             pre_samples = [s for s in self._history if s.t_ms >= pre_cutoff]
             self._trigger_index = len(pre_samples)
             self._capture_samples = pre_samples + [sample]
             self._capture_start_ms = now_ms
+            self._was_handling_at_trigger = in_settle
             self._capturing = True
             return (dx, dy, dz), None
 
         self._history.append(sample)
         return (dx, dy, dz), None
 
-    def _finalize_window(self, wall_ts_ms: int) -> dict[str, Any]:
+    def _finalize_window(self, wall_ts_ms: int, now_ms: float) -> dict[str, Any]:
         """Analyze the captured 250 ms window with NumPy and classify Impact vs. Noise."""
         samples = self._capture_samples
         self.event_counter += 1
@@ -225,14 +248,11 @@ class ImpactDetector:
         dx = np.array([s.dx for s in samples], dtype=np.float64)
         dy = np.array([s.dy for s in samples], dtype=np.float64)
         dz = np.array([s.dz for s in samples], dtype=np.float64)
-        gx = np.array([s.gx for s in samples], dtype=np.float64)
-        gy = np.array([s.gy for s in samples], dtype=np.float64)
-        gz = np.array([s.gz for s in samples], dtype=np.float64)
+        gyro_mag = np.array([s.gyro_mag for s in samples], dtype=np.float64)
 
         mag = np.sqrt(dx * dx + dy * dy + dz * dz)
-        gyro_mag = np.sqrt(gx * gx + gy * gy + gz * gz)
 
-        # Core DSP metrics (Lesson 3)
+        # Core DSP metrics
         peak_mag = float(np.max(mag))
         rms_mag = float(np.sqrt(np.mean(mag * mag)))
         crest_factor = float(peak_mag / (rms_mag + 1e-6))
@@ -241,7 +261,21 @@ class ImpactDetector:
         peak_xy = float(np.max(np.hypot(dx, dy)))
         z_dominance = float(peak_z / (peak_xy + 1e-6))
         gyro_peak = float(np.max(gyro_mag))
+
+        # Check whether the phone was already moving in hand right BEFORE landing
+        pre_slice = gyro_mag[: max(1, self._trigger_index)]
+        pre_gyro_peak = float(np.max(pre_slice)) if len(pre_slice) else 0.0
+
         duration_ms = float(samples[-1].t_ms - samples[0].t_ms) if len(samples) > 1 else 0.0
+
+        # Track rapid cadence of soft hits (< 3.2 m/s^2) to catch mechanical keyboard typing bursts
+        is_typing_burst = False
+        if peak_mag < 3.2:
+            self._recent_soft_hits.append(now_ms)
+            while self._recent_soft_hits and (now_ms - self._recent_soft_hits[0]) > 1400.0:
+                self._recent_soft_hits.popleft()
+            if len(self._recent_soft_hits) >= 3:
+                is_typing_burst = True
 
         # Noise Filter Decision Rules
         accepted = True
@@ -250,22 +284,27 @@ class ImpactDetector:
         if gyro_peak > self.config.max_gyro_peak:
             accepted = False
             reason = f"Phone moved / picked up (gyro {gyro_peak:.2f} rad/s)"
+        elif self._was_handling_at_trigger or pre_gyro_peak > 0.35:
+            accepted = False
+            reason = f"Phone placed down / settling (pre-gyro {pre_gyro_peak:.2f} rad/s)"
         elif peak_mag < self.config.threshold:
             accepted = False
             reason = f"Below threshold ({peak_mag:.2f} < {self.config.threshold:.2f} m/s²)"
         elif crest_factor < self.config.min_crest:
             accepted = False
             reason = f"Low sharpness / continuous noise (crest {crest_factor:.2f})"
-        elif z_dominance < self.config.min_z_ratio and peak_mag < (self.config.threshold * 2.2):
+        elif z_dominance < self.config.min_z_ratio and peak_mag < 4.0:
             accepted = False
-            reason = f"Horizontal bump / non-tap (Z-ratio {z_dominance:.2f})"
+            reason = f"Keyboard / horizontal tap (Z-ratio {z_dominance:.2f} < {self.config.min_z_ratio:.2f})"
+        elif is_typing_burst:
+            accepted = False
+            reason = f"Rapid typing burst ({len(self._recent_soft_hits)} soft hits in 1.4s)"
 
         if accepted:
             self.accepted_count += 1
         else:
             self.rejected_count += 1
 
-        # Keep JSON waveform preview compact (~<=120 points) even at ultra-high sample rates
         step = max(1, len(samples) // 120)
         trig_preview = self._trigger_index // step
 

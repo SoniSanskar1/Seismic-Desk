@@ -73,6 +73,8 @@ const sliderThreshold = document.getElementById("sliderThreshold");
 const valThreshold = document.getElementById("valThreshold");
 const sliderCrest = document.getElementById("sliderCrest");
 const valCrest = document.getElementById("valCrest");
+const sliderZRatio = document.getElementById("sliderZRatio");
+const valZRatio = document.getElementById("valZRatio");
 const eventLog = document.getElementById("eventLog");
 const btnClearLog = document.getElementById("btnClearLog");
 
@@ -148,6 +150,7 @@ let configTimer = null;
 function pushDspConfig() {
   valThreshold.textContent = `${parseFloat(sliderThreshold.value).toFixed(2)} m/s²`;
   valCrest.textContent = `${parseFloat(sliderCrest.value).toFixed(2)}×`;
+  valZRatio.textContent = `${parseFloat(sliderZRatio.value).toFixed(2)}×`;
 
   clearTimeout(configTimer);
   configTimer = setTimeout(async () => {
@@ -158,6 +161,7 @@ function pushDspConfig() {
         body: JSON.stringify({
           threshold: parseFloat(sliderThreshold.value),
           min_crest: parseFloat(sliderCrest.value),
+          min_z_ratio: parseFloat(sliderZRatio.value),
         }),
       });
     } catch {
@@ -168,6 +172,7 @@ function pushDspConfig() {
 
 sliderThreshold.addEventListener("input", pushDspConfig);
 sliderCrest.addEventListener("input", pushDspConfig);
+sliderZRatio.addEventListener("input", pushDspConfig);
 
 function syncDspUI(dsp) {
   if (!dsp) return;
@@ -181,6 +186,10 @@ function syncDspUI(dsp) {
     valThreshold.textContent = `${Number(dsp.config.threshold).toFixed(2)} m/s²`;
     sliderCrest.value = dsp.config.min_crest;
     valCrest.textContent = `${Number(dsp.config.min_crest).toFixed(2)}×`;
+    if (typeof dsp.config.min_z_ratio === "number") {
+      sliderZRatio.value = dsp.config.min_z_ratio;
+      valZRatio.textContent = `${Number(dsp.config.min_z_ratio).toFixed(2)}×`;
+    }
   }
 }
 
