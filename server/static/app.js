@@ -37,8 +37,9 @@ const ctx = canvas.getContext("2d");
 const setupPanel = document.getElementById("setupPanel");
 const btnToggleSetup = document.getElementById("btnToggleSetup");
 const lanIpBadge = document.getElementById("lanIpBadge");
-const sensorLoggerUrlEl = document.getElementById("sensorLoggerUrl");
-const btnCopyPushUrl = document.getElementById("btnCopyPushUrl");
+const udpTargetDisplay = document.getElementById("udpTargetDisplay");
+const btnCopyIp = document.getElementById("btnCopyIp");
+let detectedLanIp = "127.0.0.1";
 
 const serverPill = document.getElementById("serverPill");
 const serverStatusText = document.getElementById("serverStatusText");
@@ -90,8 +91,9 @@ async function loadNetworkInfo() {
   try {
     const res = await fetch("/api/network-info");
     const info = await res.json();
-    lanIpBadge.textContent = `Laptop Wi-Fi IP: ${info.lan_ip}:${info.port}`;
-    sensorLoggerUrlEl.textContent = info.sensor_logger_url;
+    detectedLanIp = info.lan_ip;
+    lanIpBadge.textContent = `UDP ${info.lan_ip}:${info.udp_port}`;
+    udpTargetDisplay.textContent = `IP: ${info.lan_ip}   |   Port: ${info.udp_port}`;
   } catch {
     lanIpBadge.textContent = "LAN IP unavailable";
   }
@@ -102,14 +104,14 @@ btnToggleSetup.addEventListener("click", () => {
   setupPanel.classList.toggle("hidden");
 });
 
-btnCopyPushUrl.addEventListener("click", async () => {
+btnCopyIp.addEventListener("click", async () => {
   try {
-    await navigator.clipboard.writeText(sensorLoggerUrlEl.textContent);
-    btnCopyPushUrl.textContent = "Copied!";
-    setTimeout(() => (btnCopyPushUrl.textContent = "Copy"), 1400);
+    await navigator.clipboard.writeText(detectedLanIp);
+    btnCopyIp.textContent = "Copied!";
+    setTimeout(() => (btnCopyIp.textContent = "Copy IP"), 1400);
   } catch {
-    btnCopyPushUrl.textContent = "Select & Ctrl+C";
-    setTimeout(() => (btnCopyPushUrl.textContent = "Copy"), 1800);
+    btnCopyIp.textContent = detectedLanIp;
+    setTimeout(() => (btnCopyIp.textContent = "Copy IP"), 1800);
   }
 });
 

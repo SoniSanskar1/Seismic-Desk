@@ -31,12 +31,12 @@
       </div>
     </header>
 
-    <!-- Lesson 2: Connect Phone Card -->
+    <!-- Lesson 2: Connect Phone Card (HyperIMU Free UDP) -->
     <section class="panel setup-panel" id="setupPanel">
       <div class="panel-header">
         <div>
-          <h2>Connect Your Redmi Note 8 Pro (Wi-Fi)</h2>
-          <p class="hint">Make sure your phone and laptop are on the same Wi-Fi network, then use the free <strong>Sensor Logger</strong> app (Play Store).</p>
+          <h2>Connect Your Redmi Note 8 Pro (HyperIMU • Free UDP)</h2>
+          <p class="hint">Install the free <strong>HyperIMU</strong> app (Play Store) on your phone and connect both devices to the same Wi-Fi.</p>
         </div>
         <span class="badge" id="lanIpBadge">Detecting LAN IP…</span>
       </div>
@@ -45,26 +45,26 @@
         <div class="setup-step">
           <span class="step-num">1</span>
           <div>
-            <strong>Enable Sensors</strong>
-            <p class="hint">Turn on <code>Accelerometer</code> (or <code>Total Acceleration</code>) + <code>Gyroscope</code>. Set sampling rate to <code>100 Hz</code> (or fastest).</p>
+            <strong>Pick Sensors &amp; Rate</strong>
+            <p class="hint">In HyperIMU → <strong>Sensor List</strong>, check <code>Accelerometer</code> and <code>Gyroscope</code>. In Settings, set Sampling Rate to <code>10 ms</code> (100 Hz).</p>
           </div>
         </div>
         <div class="setup-step">
           <span class="step-num">2</span>
           <div>
-            <strong>Configure HTTP Push</strong>
-            <p class="hint">Open Settings → Data Push → HTTP Push → ON, set Push Period to <code>0.1s</code>, and paste this Push URL:</p>
+            <strong>Set UDP Target</strong>
+            <p class="hint">In Settings → <strong>Stream Protocol</strong> choose <code>UDP</code>, then enter your laptop IP &amp; UDP Port:</p>
             <div class="copy-row">
-              <code id="sensorLoggerUrl">http://localhost:8000/api/sensor-logger</code>
-              <button class="btn btn-small" id="btnCopyPushUrl">Copy</button>
+              <code id="udpTargetDisplay">192.168.0.8 : 5555</code>
+              <button class="btn btn-small" id="btnCopyIp">Copy IP</button>
             </div>
           </div>
         </div>
         <div class="setup-step">
           <span class="step-num">3</span>
           <div>
-            <strong>Place Flat &amp; Start Recording</strong>
-            <p class="hint">Lay the phone flat on the desk, tap <strong>Start Recording</strong>, then click <strong>Tare / Zero Flat</strong> below to cancel the camera-bump tilt!</p>
+            <strong>Lay Flat &amp; Stream!</strong>
+            <p class="hint">Place your phone flat on the desk, tap the <strong>Play</strong> button in HyperIMU, then click <strong>Tare / Zero Flat</strong> below to cancel camera-bump tilt.</p>
           </div>
         </div>
       </div>

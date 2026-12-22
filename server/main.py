@@ -2,16 +2,18 @@
 Seismic Desk — Lesson 2: Real-Time Seismic Server + Redmi Note 8 Pro Ingestion
 ===============================================================================
 This FastAPI server receives live Accelerometer + Gyroscope streams from:
-  1. WebSocket sensor stream:  ws://<laptop-ip>:8000/ws/sensor
-     (used by tools/simulator.py, /phone web streamer, and our Lesson 6 Kotlin app)
-  2. HTTP Push sensor stream:  POST http://<laptop-ip>:8000/api/sensor-logger
-     (plug-and-play with the free "Sensor Logger" Android app over Wi-Fi!)
+  1. HyperIMU UDP Stream (FREE, <5 ms lag):  UDP  <laptop-ip>:5555
+  2. WebSocket Sensor Stream:                WS   ws://<laptop-ip>:8000/ws/sensor
+     (used by tools/simulator.py, /phone web page, and our Lesson 6 Kotlin app)
+  3. Sensor Logger HTTP Push (optional):     POST http://<laptop-ip>:8000/api/sensor-logger
 
 And broadcasts every normalized sensor frame in real time to:
-  - Browser dashboards on:     ws://<laptop-ip>:8000/ws/dashboard
+  - Browser dashboards on:                   WS   ws://<laptop-ip>:8000/ws/dashboard
 """
 
+import asyncio
 from collections import deque
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import socket
@@ -23,9 +25,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-app = FastAPI(title="Seismic Desk Server", version="0.2.0 (Lesson 2)")
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+UDP_PORT = 5555
 
 
 def get_lan_ip() -> str:
@@ -46,17 +46,18 @@ class SeismicHub:
     def __init__(self) -> None:
         self.dashboards: set[WebSocket] = set()
         self.ws_sensor_connected: bool = False
-        self.last_http_packet_time: float = 0.0
+        self.last_push_packet_time: float = 0.0
         self.sensor_source: str | None = None
+        self._last_broadcast_connected: bool = False
         # Keep arrival timestamps from the last 1.0 second to calculate live Hz
         self._packet_times: deque[float] = deque()
-        # Remember latest gyroscope reading so batched HTTP sensors stay aligned
+        # Remember latest gyroscope reading so batched sensors stay aligned
         self.latest_gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     @property
     def sensor_connected(self) -> bool:
-        http_alive = (time.monotonic() - self.last_http_packet_time) < 3.0
-        return self.ws_sensor_connected or http_alive
+        push_alive = (time.monotonic() - self.last_push_packet_time) < 2.5
+        return self.ws_sensor_connected or push_alive
 
     def record_packet(self) -> float:
         """Record a received sensor packet and return the live sample rate (Hz)."""
@@ -102,6 +103,24 @@ class SeismicHub:
         for ws in stale:
             self.dashboards.discard(ws)
 
+    async def mark_push_active(self, source: str) -> None:
+        """Mark a stateless UDP / HTTP sensor stream as connected."""
+        was_connected = self.sensor_connected
+        self.last_push_packet_time = time.monotonic()
+        if not was_connected or self.sensor_source != source:
+            self.sensor_source = source
+            self._last_broadcast_connected = True
+            await self.broadcast(self.status_payload())
+
+    async def check_timeout(self) -> None:
+        """Notify dashboards automatically if a UDP/HTTP phone stream stops."""
+        active = self.sensor_connected
+        if self._last_broadcast_connected and not active:
+            self._last_broadcast_connected = False
+            self.sensor_source = None
+            self._packet_times.clear()
+            await self.broadcast(self.status_payload())
+
     async def emit_sensor_frame(
         self,
         *,
@@ -137,6 +156,172 @@ class SeismicHub:
 hub = SeismicHub()
 
 
+def _to_ms(raw_time: Any) -> int:
+    """Convert nanoseconds, seconds, or milliseconds into integer milliseconds."""
+    try:
+        val = float(raw_time)
+    except (TypeError, ValueError):
+        return int(time.time() * 1000)
+
+    if val > 1e15:      # Nanoseconds
+        return int(val / 1_000_000)
+    if val > 1e12:      # Milliseconds
+        return int(val)
+    if val > 1e9:       # Unix seconds
+        return int(val * 1000)
+    return int(time.time() * 1000)
+
+
+def parse_hyperimu_line(line: str) -> tuple[int, float, float, float, float, float, float] | None:
+    """
+    Parse one HyperIMU UDP line (CSV or JSON) into:
+        (ts_ms, ax, ay, az, gx, gy, gz)
+
+    HyperIMU defaults to CSV floats, optionally prefixed by a timestamp:
+      - Accel only (3 values):           ax, ay, az
+      - Timestamp + Accel (4 values):    ts, ax, ay, az
+      - Accel + Gyro (6 values):         ax, ay, az, gx, gy, gz
+      - Timestamp + Accel + Gyro (7):    ts, ax, ay, az, gx, gy, gz
+    """
+    cleaned = line.strip().rstrip("#,;")
+    if not cleaned:
+        return None
+
+    # Optional JSON mode in HyperIMU
+    if cleaned.startswith("{"):
+        try:
+            obj = json.loads(cleaned)
+            # Support common keys if user switches HyperIMU to JSON format
+            acc = obj.get("accelerometer") or obj.get("accel") or {}
+            gyr = obj.get("gyroscope") or obj.get("gyro") or {}
+            if isinstance(acc, list) and len(acc) >= 3:
+                ax, ay, az = float(acc[0]), float(acc[1]), float(acc[2])
+            else:
+                ax = float(obj.get("ax", acc.get("x", 0.0)))
+                ay = float(obj.get("ay", acc.get("y", 0.0)))
+                az = float(obj.get("az", acc.get("z", 9.81)))
+            if isinstance(gyr, list) and len(gyr) >= 3:
+                gx, gy, gz = float(gyr[0]), float(gyr[1]), float(gyr[2])
+            else:
+                gx = float(obj.get("gx", gyr.get("x", 0.0)))
+                gy = float(obj.get("gy", gyr.get("y", 0.0)))
+                gz = float(obj.get("gz", gyr.get("z", 0.0)))
+            ts_ms = _to_ms(obj.get("ts") or obj.get("timestamp"))
+            return ts_ms, ax, ay, az, gx, gy, gz
+        except Exception:
+            return None
+
+    # Standard HyperIMU CSV mode
+    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    try:
+        nums = [float(p) for p in parts]
+    except ValueError:
+        return None
+
+    if len(nums) < 3:
+        return None
+
+    # Detect optional leading timestamp (4 or 7 fields, or huge epoch number)
+    if len(nums) % 3 == 1 and (len(nums) in (4, 7) or nums[0] > 1e6):
+        ts_ms = _to_ms(nums[0])
+        vals = nums[1:]
+    else:
+        ts_ms = int(time.time() * 1000)
+        vals = nums
+
+    ax, ay, az = vals[0], vals[1], vals[2]
+    if len(vals) >= 6:
+        gx, gy, gz = vals[3], vals[4], vals[5]
+    else:
+        gx, gy, gz = 0.0, 0.0, 0.0
+
+    return ts_ms, ax, ay, az, gx, gy, gz
+
+
+class HyperIMUProtocol(asyncio.DatagramProtocol):
+    """
+    Lightweight asyncio UDP receiver for HyperIMU (port 5555).
+    UDP has zero handshake overhead -> true <5 ms real-time latency over Wi-Fi!
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.logged_peer: str | None = None
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        text = data.decode("utf-8", errors="ignore")
+        peer_ip = addr[0]
+
+        for line in text.splitlines():
+            parsed = parse_hyperimu_line(line)
+            if not parsed:
+                continue
+
+            if self.logged_peer != peer_ip:
+                self.logged_peer = peer_ip
+                print(f"[HyperIMU UDP] Receiving live stream from {peer_ip} | sample: {line.strip()[:80]}")
+
+            ts_ms, ax, ay, az, gx, gy, gz = parsed
+            source = f"hyperimu ({peer_ip})"
+            self.loop.create_task(self._forward(source, ts_ms, ax, ay, az, gx, gy, gz))
+
+    async def _forward(
+        self,
+        source: str,
+        ts_ms: int,
+        ax: float,
+        ay: float,
+        az: float,
+        gx: float,
+        gy: float,
+        gz: float,
+    ) -> None:
+        await hub.mark_push_active(source)
+        hub.latest_gyro = (gx, gy, gz)
+        await hub.emit_sensor_frame(
+            ts_ms=ts_ms,
+            ax=ax,
+            ay=ay,
+            az=az,
+            gx=gx,
+            gy=gy,
+            gz=gz,
+            source=source,
+        )
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Start the UDP HyperIMU listener and sensor timeout watchdog alongside FastAPI."""
+    loop = asyncio.get_running_loop()
+    udp_transport = None
+    try:
+        udp_transport, _ = await loop.create_datagram_endpoint(
+            lambda: HyperIMUProtocol(loop),
+            local_addr=("0.0.0.0", UDP_PORT),
+        )
+        print(f"[Seismic Desk] HyperIMU UDP listener ready on {get_lan_ip()}:{UDP_PORT}")
+    except OSError as exc:
+        print(f"[Seismic Desk] Warning: Could not bind UDP port {UDP_PORT}: {exc}")
+
+    async def watchdog() -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            await hub.check_timeout()
+
+    watchdog_task = asyncio.create_task(watchdog())
+    try:
+        yield
+    finally:
+        watchdog_task.cancel()
+        if udp_transport is not None:
+            udp_transport.close()
+
+
+app = FastAPI(title="Seismic Desk Server", version="0.2.1 (Lesson 2 — HyperIMU UDP)", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
 @app.get("/")
 async def index() -> FileResponse:
     """Serve the live Seismograph Dashboard web page."""
@@ -156,18 +341,20 @@ async def health() -> dict[str, Any]:
         "status": "ok",
         "project": "Seismic Desk",
         "lesson": 2,
+        "udp_port": UDP_PORT,
         **hub.status_payload(),
     }
 
 
 @app.get("/api/network-info")
 async def network_info(request: Request) -> dict[str, Any]:
-    """Return this laptop's LAN IP and ready-to-paste phone streaming URLs."""
+    """Return this laptop's LAN IP and ready-to-paste phone streaming settings."""
     lan_ip = get_lan_ip()
     port = request.url.port or 8000
     return {
         "lan_ip": lan_ip,
         "port": port,
+        "udp_port": UDP_PORT,
         "sensor_logger_url": f"http://{lan_ip}:{port}/api/sensor-logger",
         "websocket_url": f"ws://{lan_ip}:{port}/ws/sensor",
         "health_url": f"http://{lan_ip}:{port}/api/health",
@@ -175,42 +362,9 @@ async def network_info(request: Request) -> dict[str, Any]:
     }
 
 
-def _to_ms(raw_time: Any) -> int:
-    """Convert nanoseconds, seconds, or milliseconds into integer milliseconds."""
-    try:
-        val = float(raw_time)
-    except (TypeError, ValueError):
-        return int(time.time() * 1000)
-
-    if val > 1e15:      # Nanoseconds (Android SensorEvent.timestamp / Sensor Logger)
-        return int(val / 1_000_000)
-    if val > 1e12:      # Already milliseconds
-        return int(val)
-    if val > 1e9:       # Unix seconds
-        return int(val * 1000)
-    return int(time.time() * 1000)
-
-
 @app.post("/api/sensor-logger")
 async def ingest_sensor_logger(request: Request) -> dict[str, Any]:
-    """
-    HTTP Push endpoint for the free 'Sensor Logger' Android app (Play Store).
-
-    In Sensor Logger on your Redmi Note 8 Pro:
-      1. Enable 'Total Acceleration' (or 'Accelerometer') + 'Gyroscope'
-      2. Settings -> Data Push -> HTTP Push -> ON
-      3. Push URL: http://<laptop-ip>:8000/api/sensor-logger
-      4. Tap Start Recording!
-
-    Sensor Logger sends JSON batches like:
-    {
-      "deviceId": "...",
-      "payload": [
-        {"name": "totalacceleration", "time": 173..., "values": {"x": 0.1, "y": -0.2, "z": 9.8}},
-        {"name": "gyroscope",         "time": 173..., "values": {"x": 0.0, "y": 0.0, "z": 0.0}}
-      ]
-    }
-    """
+    """Optional HTTP Push endpoint for Sensor Logger."""
     try:
         body = await request.json()
     except Exception:
@@ -220,17 +374,10 @@ async def ingest_sensor_logger(request: Request) -> dict[str, Any]:
     if not isinstance(payload, list):
         return {"ok": False, "error": "Expected 'payload' list"}
 
-    was_connected = hub.sensor_connected
     device_id = str(body.get("deviceId") or "redmi-note-8-pro")[:24]
     source = f"sensor-logger ({device_id})"
-    hub.last_http_packet_time = time.monotonic()
+    await hub.mark_push_active(source)
 
-    if not was_connected or hub.sensor_source != source:
-        hub.sensor_source = source
-        await hub.broadcast(hub.status_payload())
-
-    # If the user enabled multiple accelerometer flavors at once, pick one consistent stream
-    # Priority: raw total acceleration > uncalibrated > gravity-free linear accelerometer
     accel_names = {
         str(item.get("name", "")).lower()
         for item in payload
@@ -276,11 +423,10 @@ async def ingest_sensor_logger(request: Request) -> dict[str, Any]:
 
 @app.websocket("/ws/sensor")
 async def sensor_socket(ws: WebSocket) -> None:
-    """
-    WebSocket sensor ingestion (simulator, /phone web page, and Lesson 6 Kotlin app).
-    """
+    """WebSocket sensor ingestion (simulator, /phone web page, and Lesson 6 Kotlin app)."""
     await ws.accept()
     hub.ws_sensor_connected = True
+    hub._last_broadcast_connected = True
     hub.sensor_source = "unknown-sensor"
     hub._packet_times.clear()
     await hub.broadcast(hub.status_payload())
@@ -319,6 +465,7 @@ async def sensor_socket(ws: WebSocket) -> None:
         pass
     finally:
         hub.ws_sensor_connected = False
+        hub._last_broadcast_connected = False
         hub.sensor_source = None
         hub._packet_times.clear()
         await hub.broadcast(hub.status_payload())
