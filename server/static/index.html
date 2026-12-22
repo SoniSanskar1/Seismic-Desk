@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Seismic Desk — Live Seismograph (Lesson 1)</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot" id="pulseDot"></div>
+        <div>
+          <h1>Seismic Desk</h1>
+          <span class="subtitle">Lesson 1 • Real-Time WebSocket Seismograph</span>
+        </div>
+      </div>
+
+      <div class="status-pills">
+        <div class="pill" id="serverPill">
+          <span class="dot"></span>
+          <span id="serverStatusText">Connecting…</span>
+        </div>
+        <div class="pill pill-muted" id="sensorPill">
+          <span class="dot"></span>
+          <span id="sensorStatusText">No Sensor Connected</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Live Telemetry Cards -->
+    <section class="metrics-grid">
+      <div class="metric-card">
+        <span class="metric-label">Sample Rate</span>
+        <div class="metric-value"><span id="metricHz">0</span> <small>Hz</small></div>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Vertical Shock (Δaz)</span>
+        <div class="metric-value accent-z"><span id="metricDeltaZ">0.00</span> <small>m/s²</small></div>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Vibration Magnitude</span>
+        <div class="metric-value"><span id="metricMag">0.00</span> <small>m/s²</small></div>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Last Detected Pulse</span>
+        <div class="metric-value metric-event" id="metricEvent">Idle</div>
+      </div>
+    </section>
+
+    <!-- Main Seismograph Canvas -->
+    <section class="panel seismograph-panel">
+      <div class="panel-header">
+        <div>
+          <h2>3-Axis Accelerometer Seismograph</h2>
+          <p class="hint">Gravity (~9.81 m/s²) is subtracted from Z so resting flat sits cleanly at 0.</p>
+        </div>
+
+        <div class="controls">
+          <label class="axis-toggle axis-x"><input type="checkbox" id="toggleX" checked /> X</label>
+          <label class="axis-toggle axis-y"><input type="checkbox" id="toggleY" checked /> Y</label>
+          <label class="axis-toggle axis-z"><input type="checkbox" id="toggleZ" checked /> ΔZ</label>
+          <button id="btnPause" class="btn">Pause</button>
+          <button id="btnClear" class="btn btn-ghost">Clear</button>
+        </div>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="seismoCanvas"></canvas>
+      </div>
+
+      <div class="energy-bar-row">
+        <span class="energy-label">Vibration Energy</span>
+        <div class="energy-track">
+          <div class="energy-fill" id="energyFill"></div>
+        </div>
+        <span class="energy-readout" id="energyReadout">0.00 m/s²</span>
+      </div>
+    </section>
+
+    <!-- Desk Surface Preview -->
+    <section class="panel desk-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Desk Surface Preview</h2>
+          <p class="hint">Pulses on desk vibration now • Left / Center / Right ML classification unlocks in Lesson 5.</p>
+        </div>
+        <span class="badge">Redmi Note 8 Pro (Flat)</span>
+      </div>
+
+      <div class="desk-surface" id="deskSurface">
+        <div class="zone" id="zoneLeft">
+          <span class="zone-title">LEFT ZONE</span>
+          <span class="zone-sub">Top Mic Side</span>
+        </div>
+        <div class="zone zone-center" id="zoneCenter">
+          <div class="phone-outline" id="phoneOutline">
+            <div class="phone-camera"></div>
+            <span>Redmi Note 8 Pro</span>
+          </div>
+          <span class="zone-title">CENTER ZONE</span>
+        </div>
+        <div class="zone" id="zoneRight">
+          <span class="zone-title">RIGHT ZONE</span>
+          <span class="zone-sub">Bottom Mic Side</span>
+        </div>
+        <div class="ripple" id="deskRipple"></div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
