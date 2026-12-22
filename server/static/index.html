@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Seismic Desk — 60-Second Desk Calibration (ML)</title>
-  <link rel="stylesheet" href="/static/style.css?v=5.3" />
+  <title>Seismic Desk — Live Smart Desk &amp; PC Automation</title>
+  <link rel="stylesheet" href="/static/style.css?v=6.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -14,7 +14,7 @@
         <div class="brand-dot" id="pulseDot"></div>
         <div>
           <h1>Seismic Desk</h1>
-          <span class="subtitle">Lesson 5 • 60-Second "Train This Desk" Self-Calibration (scikit-learn)</span>
+          <span class="subtitle">Real-Time Smart Surface • DSP + FFT + ML + Windows PC Automation</span>
         </div>
       </div>
 
@@ -341,8 +341,24 @@
         <div class="ripple" id="deskRipple"></div>
       </div>
     </section>
+
+    <!-- Windows PC Automation (PyAutoGUI) Panel -->
+    <section class="panel actions-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Windows PC Automation (PyAutoGUI)</h2>
+          <p class="hint">Map recognized zones &amp; objects to real Windows shortcuts. Starts <strong>DISARMED</strong> for safety and auto-pauses while recording samples.</p>
+        </div>
+        <div class="actions-header-right">
+          <span class="badge" id="lastActionBadge">Last Action: None</span>
+          <button id="btnArmActions" class="btn btn-arm">PC Actions: DISARMED</button>
+        </div>
+      </div>
+
+      <div class="actions-grid" id="actionsGrid"></div>
+    </section>
   </div>
 
-  <script src="/static/app.js?v=5.3"></script>
+  <script src="/static/app.js?v=6.0"></script>
 </body>
 </html>

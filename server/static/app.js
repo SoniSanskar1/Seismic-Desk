@@ -125,6 +125,12 @@ const dkCheckboxes = [
   document.getElementById("chkDkRight"),
 ];
 
+// Windows PC Automation DOM
+const btnArmActions = document.getElementById("btnArmActions");
+const lastActionBadge = document.getElementById("lastActionBadge");
+const actionsGrid = document.getElementById("actionsGrid");
+let currentActionsState = null;
+
 const TARGET_SAMPLES = 10;
 const LABEL_DISPLAY = {
   left: "Left Tap",
@@ -635,6 +641,86 @@ dkCheckboxes.forEach((cb) => {
   });
 });
 
+// ---------------- Windows PC Automation (PyAutoGUI) UI ----------------
+async function actionsPost(path, payload = {}) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (data.actions) renderActionsState(data.actions);
+  return data;
+}
+
+function renderActionsState(actions) {
+  if (!actions) return;
+  currentActionsState = actions;
+
+  if (actions.armed) {
+    btnArmActions.textContent = "PC Actions: ARMED (Live)";
+    btnArmActions.classList.add("armed");
+  } else {
+    btnArmActions.textContent = "PC Actions: DISARMED";
+    btnArmActions.classList.remove("armed");
+  }
+
+  if (actions.last_action && actions.last_action.fired) {
+    lastActionBadge.textContent = `Last Fired: ${actions.last_action.action_label}`;
+    lastActionBadge.classList.add("badge-ok");
+  } else {
+    lastActionBadge.textContent = `Fired: ${actions.fired_count || 0}`;
+    lastActionBadge.classList.remove("badge-ok");
+  }
+
+  // Show action mapping row for every non-noise class
+  const mlLabels = Object.keys(currentMlState?.counts || { left: 0, center: 0, right: 0, mug: 0, keys: 0 });
+  const actionableLabels = mlLabels.filter((lbl) => !/noise|typing|ignore|mouse/i.test(lbl));
+  const catalog = actions.catalog || [];
+  const mappings = actions.mappings || {};
+
+  actionsGrid.innerHTML = "";
+  for (const lbl of actionableLabels) {
+    const chosen = mappings[lbl] || "none";
+    const optionsHtml = catalog
+      .map((item) => `<option value="${item.id}" ${item.id === chosen ? "selected" : ""}>${item.label}</option>`)
+      .join("");
+
+    const row = document.createElement("div");
+    row.className = "action-row";
+    row.innerHTML = `
+      <span class="action-row-label">${prettyLabel(lbl)}</span>
+      <div class="action-row-controls">
+        <select class="select-input" data-action-label="${lbl}">${optionsHtml}</select>
+        <button class="btn btn-small" data-test-label="${lbl}">Test</button>
+      </div>
+    `;
+    actionsGrid.appendChild(row);
+  }
+
+  actionsGrid.querySelectorAll("[data-action-label]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const lbl = sel.getAttribute("data-action-label");
+      actionsPost("/api/actions/config", { mappings: { [lbl]: sel.value } });
+    });
+  });
+
+  actionsGrid.querySelectorAll("[data-test-label]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const lbl = btn.getAttribute("data-test-label");
+      const sel = actionsGrid.querySelector(`[data-action-label="${lbl}"]`);
+      if (sel && sel.value !== "none") {
+        actionsPost("/api/actions/test", { action_id: sel.value });
+      }
+    });
+  });
+}
+
+btnArmActions.addEventListener("click", () => {
+  const nextArmed = !(currentActionsState?.armed);
+  actionsPost("/api/actions/config", { armed: nextArmed });
+});
+
 // Trigger desk ripple on a verified desk impact
 function triggerDeskRipple(zone) {
   pulseDot.classList.add("spike");
@@ -883,6 +969,7 @@ function handleImpactEvent(ev, isReplay = false) {
 
   const audioNote = fp?.audio_active ? ` | Mic: ${Math.round(f.audio_centroid_hz)} Hz` : "";
   const freqNote = f ? `FFT: ${f.dominant_freq_hz.toFixed(1)} Hz (ctr ${f.spectral_centroid_hz.toFixed(1)})` : "";
+  const actNote = ev.action && ev.action.fired ? ` | PC ACTION: ${ev.action.action_label}` : "";
   let badgeText = ev.accepted ? "VALID IMPACT" : "REJECTED";
   if (rec) badgeText = `RECORDED → ${prettyLabel(rec.label).toUpperCase()} #${rec.count}`;
   else if (pred && pred.ood_rejected) badgeText = `IGNORED • UNKNOWN MOVEMENT (d=${pred.ood_distance})`;
@@ -902,7 +989,7 @@ function handleImpactEvent(ev, isReplay = false) {
     <div class="event-metrics">
       Peak: ${m.peak_mag.toFixed(2)} | Crest: ${m.crest_factor.toFixed(2)}× | Z: ${m.z_dominance.toFixed(2)} | Gyro: ${m.gyro_peak.toFixed(2)}
     </div>
-    <div class="event-metrics">${freqNote}${audioNote}</div>
+    <div class="event-metrics">${freqNote}${audioNote}${actNote}</div>
   `;
   eventLog.prepend(item);
   while (eventLog.children.length > 8) {
@@ -968,6 +1055,7 @@ function updateStatus(msg) {
 
   syncDspUI(msg.dsp);
   renderMlState(msg.ml);
+  renderActionsState(msg.actions);
 }
 
 // WebSocket connection with automatic reconnect

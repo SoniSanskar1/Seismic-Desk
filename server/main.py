@@ -24,12 +24,14 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from server.actions import ActionController
 from server.dsp import ImpactDetector
 from server.features import AudioRingBuffer, FEATURE_NAMES
 from server.ml import DeskClassifier
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "desk_profile.joblib"
+ACTIONS_PATH = Path(__file__).resolve().parent.parent / "models" / "actions_config.json"
 UDP_PORT = 5555
 
 
@@ -58,10 +60,11 @@ class SeismicHub:
         self._packet_times: deque[float] = deque()
         # Remember latest gyroscope reading so batched sensors stay aligned
         self.latest_gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
-        # Synchronized Audio Ring Buffer + DSP Impact Detector + ML Desk Classifier
+        # Synchronized Audio Ring Buffer + DSP Detector + ML Classifier + PC Actions
         self.audio_buffer = AudioRingBuffer()
         self.detector = ImpactDetector(audio_buffer=self.audio_buffer)
         self.classifier = DeskClassifier(MODEL_PATH)
+        self.actions = ActionController(ACTIONS_PATH)
 
     @property
     def sensor_connected(self) -> bool:
@@ -90,6 +93,7 @@ class SeismicHub:
             "sample_rate_hz": float(len(self._packet_times)) if active else 0.0,
             "dsp": self.detector.stats(),
             "ml": self.classifier.status(),
+            "actions": self.actions.status(),
         }
 
     async def connect_dashboard(self, ws: WebSocket) -> None:
@@ -199,6 +203,13 @@ class SeismicHub:
                     pred = self.classifier.predict(vec)
                     if pred is not None:
                         impact_event["prediction"] = pred
+                        if pred.get("triggered"):
+                            act_res = await asyncio.to_thread(
+                                self.actions.trigger_for_label, pred["label"]
+                            )
+                            impact_event["action"] = act_res
+                            if act_res.get("fired"):
+                                status_changed = True
 
             await self.broadcast(impact_event)
             if status_changed:
@@ -370,7 +381,7 @@ async def lifespan(_app: FastAPI):
             udp_transport.close()
 
 
-app = FastAPI(title="Seismic Desk Server", version="0.5.0 (60-Second Desk Calibration ML)", lifespan=lifespan)
+app = FastAPI(title="Seismic Desk Server", version="0.6.0 (PC Automation + Native Desk Console)", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -401,7 +412,7 @@ async def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "project": "Seismic Desk",
-        "lesson": 5,
+        "lesson": 6,
         "udp_port": UDP_PORT,
         "feature_count": len(FEATURE_NAMES),
         **hub.status_payload(),
@@ -488,6 +499,31 @@ async def ml_gestures(request: Request) -> dict[str, Any]:
     updated = hub.classifier.set_double_knock_labels(labels)
     await hub.broadcast(hub.status_payload())
     return {"ok": True, "double_knock_labels": updated, "ml": hub.classifier.status()}
+
+
+@app.get("/api/actions/status")
+async def actions_status() -> dict[str, Any]:
+    """Return PC automation arm/disarm state, action catalog, and label mappings."""
+    return hub.actions.status()
+
+
+@app.post("/api/actions/config")
+async def actions_config(request: Request) -> dict[str, Any]:
+    """Arm/disarm PC actions or update class-to-Windows-shortcut mappings."""
+    body = await request.json()
+    updated = hub.actions.update_config(body if isinstance(body, dict) else {})
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "actions": updated}
+
+
+@app.post("/api/actions/test")
+async def actions_test(request: Request) -> dict[str, Any]:
+    """Manually test a single Windows shortcut from the dashboard."""
+    body = await request.json()
+    action_id = str(body.get("action_id", "none"))
+    res = await asyncio.to_thread(hub.actions.test_action, action_id)
+    await hub.broadcast(hub.status_payload())
+    return {**res, "actions": hub.actions.status()}
 
 
 @app.get("/api/dsp/config")

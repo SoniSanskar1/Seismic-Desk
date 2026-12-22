@@ -993,6 +993,69 @@ h1 {
   user-select: none;
 }
 
+/* Windows PC Automation Panel */
+.actions-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btn-arm {
+  background: #1e293b;
+  border-color: #475569;
+  color: var(--muted);
+  font-weight: 700;
+  padding: 7px 14px;
+}
+
+.btn-arm.armed {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: #34d399;
+  color: #6ee7b7;
+  box-shadow: 0 0 16px rgba(52, 211, 153, 0.28);
+}
+
+.actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .actions-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: #0b1220;
+  border: 1px solid #1e2d45;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.action-row-label {
+  font-size: 0.85rem;
+  font-weight: 700;
+  min-width: 118px;
+}
+
+.action-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+
+.action-row-controls .select-input {
+  flex: 1;
+}
+
 .prob-bars {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
