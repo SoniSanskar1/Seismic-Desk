@@ -10,7 +10,7 @@ Turn any ordinary desk (wood, glass, or metal) into a smart interactive touch, z
 | **Lesson 2** | Connect the Redmi Note 8 Pro (Live Wi-Fi Accelerometer + Gyroscope Streaming) | Complete |
 | **Lesson 3** | Impact Detector & Noise Filter (DSP Basics & 250 ms Rolling Window) | Complete |
 | **Lesson 4** | Vibration Fingerprinting (FFT + Dual-Mic Audio Fusion) | Complete |
-| **Lesson 5** | 60-Second Self-Calibration ("Train This Desk" with `scikit-learn`) | Upcoming |
+| **Lesson 5** | 60-Second Self-Calibration ("Train This Desk" with `scikit-learn`) | Complete |
 | **Lesson 6** | PC Actions (`PyAutoGUI`) & Native Kotlin Android Desk-Console App | Upcoming |
 
 ## Project Structure (Lesson 1)

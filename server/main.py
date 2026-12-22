@@ -26,8 +26,10 @@ from fastapi.staticfiles import StaticFiles
 
 from server.dsp import ImpactDetector
 from server.features import AudioRingBuffer, FEATURE_NAMES
+from server.ml import DeskClassifier
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "desk_profile.joblib"
 UDP_PORT = 5555
 
 
@@ -56,9 +58,10 @@ class SeismicHub:
         self._packet_times: deque[float] = deque()
         # Remember latest gyroscope reading so batched sensors stay aligned
         self.latest_gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
-        # Synchronized Audio Ring Buffer + DSP Impact Detector & FFT Fingerprinter
+        # Synchronized Audio Ring Buffer + DSP Impact Detector + ML Desk Classifier
         self.audio_buffer = AudioRingBuffer()
         self.detector = ImpactDetector(audio_buffer=self.audio_buffer)
+        self.classifier = DeskClassifier(MODEL_PATH)
 
     @property
     def sensor_connected(self) -> bool:
@@ -86,6 +89,7 @@ class SeismicHub:
             "dashboards": len(self.dashboards),
             "sample_rate_hz": float(len(self._packet_times)) if active else 0.0,
             "dsp": self.detector.stats(),
+            "ml": self.classifier.status(),
         }
 
     async def connect_dashboard(self, ws: WebSocket) -> None:
@@ -183,7 +187,22 @@ class SeismicHub:
         await self.broadcast(frame)
 
         if impact_event is not None:
+            vec = impact_event.get("fingerprint", {}).get("vector")
+            status_changed = False
+            if impact_event.get("accepted") and vec:
+                if self.classifier.recording_label:
+                    lbl = self.classifier.recording_label
+                    count = self.classifier.add_sample(lbl, vec)
+                    impact_event["recorded"] = {"label": lbl, "count": count}
+                    status_changed = True
+                elif self.classifier.is_trained:
+                    pred = self.classifier.predict(vec)
+                    if pred is not None:
+                        impact_event["prediction"] = pred
+
             await self.broadcast(impact_event)
+            if status_changed:
+                await self.broadcast(self.status_payload())
 
 
 hub = SeismicHub()
@@ -351,7 +370,7 @@ async def lifespan(_app: FastAPI):
             udp_transport.close()
 
 
-app = FastAPI(title="Seismic Desk Server", version="0.4.0 (FFT Fingerprinting + Audio Fusion)", lifespan=lifespan)
+app = FastAPI(title="Seismic Desk Server", version="0.5.0 (60-Second Desk Calibration ML)", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -382,7 +401,7 @@ async def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "project": "Seismic Desk",
-        "lesson": 4,
+        "lesson": 5,
         "udp_port": UDP_PORT,
         "feature_count": len(FEATURE_NAMES),
         **hub.status_payload(),
@@ -393,6 +412,70 @@ async def health() -> dict[str, Any]:
 async def features_schema() -> dict[str, Any]:
     """Return the ordered list of 28 vibration + audio ML features extracted per impact."""
     return {"count": len(FEATURE_NAMES), "features": FEATURE_NAMES}
+
+
+@app.get("/api/ml/status")
+async def ml_status() -> dict[str, Any]:
+    """Return current training samples, recording state, and trained model metrics."""
+    return hub.classifier.status()
+
+
+@app.post("/api/ml/record/start")
+async def ml_record_start(request: Request) -> dict[str, Any]:
+    """Start capturing every valid desk impact into the chosen class label."""
+    body = await request.json()
+    label = str(body.get("label", "")).strip()
+    try:
+        clean = hub.classifier.start_recording(label)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "recording_label": clean, "ml": hub.classifier.status()}
+
+
+@app.post("/api/ml/record/stop")
+async def ml_record_stop() -> dict[str, Any]:
+    """Stop recording training samples and return to live prediction mode."""
+    hub.classifier.stop_recording()
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "ml": hub.classifier.status()}
+
+
+@app.post("/api/ml/sample/undo")
+async def ml_sample_undo(request: Request) -> dict[str, Any]:
+    """Remove the most recently recorded sample from a class."""
+    body = await request.json()
+    label = str(body.get("label", "")).strip()
+    count = hub.classifier.undo_last(label)
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "label": label, "count": count, "ml": hub.classifier.status()}
+
+
+@app.post("/api/ml/sample/clear")
+async def ml_sample_clear(request: Request) -> dict[str, Any]:
+    """Clear samples for one class or reset the entire desk calibration."""
+    body = await request.json()
+    clear_all = bool(body.get("all", False))
+    label = str(body.get("label", "")).strip() or None
+    hub.classifier.clear_samples(label=label, clear_all=clear_all)
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "ml": hub.classifier.status()}
+
+
+@app.post("/api/ml/train")
+async def ml_train(request: Request) -> dict[str, Any]:
+    """Train the scikit-learn desk classifier in < 1 second and save to disk."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    model_type = str((body or {}).get("model_type", "rf")).lower()
+    try:
+        status = hub.classifier.train(model_type=model_type)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "ml": status}
 
 
 @app.get("/api/dsp/config")

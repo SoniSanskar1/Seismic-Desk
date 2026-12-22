@@ -102,6 +102,40 @@ const zoneEls = {
   right: document.getElementById("zoneRight"),
 };
 
+// Lesson 5 ML Calibration DOM
+const mlStatusBadge = document.getElementById("mlStatusBadge");
+const mlAccBadge = document.getElementById("mlAccBadge");
+const recordingBanner = document.getElementById("recordingBanner");
+const recordingText = document.getElementById("recordingText");
+const btnStopRecord = document.getElementById("btnStopRecord");
+const classGrid = document.getElementById("classGrid");
+const inputCustomLabel = document.getElementById("inputCustomLabel");
+const btnAddClass = document.getElementById("btnAddClass");
+const selectModelType = document.getElementById("selectModelType");
+const btnTrainDesk = document.getElementById("btnTrainDesk");
+const btnResetMl = document.getElementById("btnResetMl");
+const topFeaturesBar = document.getElementById("topFeaturesBar");
+const topFeaturesPills = document.getElementById("topFeaturesPills");
+const deskHint = document.getElementById("deskHint");
+const predictionPill = document.getElementById("predictionPill");
+const probBars = document.getElementById("probBars");
+
+const TARGET_SAMPLES = 10;
+const LABEL_DISPLAY = {
+  left: "Left Tap",
+  center: "Center Knock",
+  right: "Right Tap",
+  mug: "Coffee Mug",
+  keys: "Keys / Nail",
+};
+
+function prettyLabel(lbl) {
+  if (LABEL_DISPLAY[lbl]) return LABEL_DISPLAY[lbl];
+  return lbl.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+let currentMlState = null;
+
 // Keep all Canvases sharp on HiDPI displays
 function resizeCanvasEl(el, context) {
   const rect = el.getBoundingClientRect();
@@ -386,6 +420,178 @@ btnClearLog.addEventListener("click", () => {
   eventLog.innerHTML = `<div class="event-empty">Log cleared. Knock on your desk to inspect a fresh FFT + Audio fingerprint!</div>`;
 });
 
+// ---------------- Lesson 5: 60-Second "Train This Desk" ML UI ----------------
+async function mlPost(path, payload = {}) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (data.ml) renderMlState(data.ml);
+  return data;
+}
+
+function renderMlState(ml) {
+  if (!ml) return;
+  currentMlState = ml;
+
+  // Header status badges
+  if (ml.is_trained) {
+    mlStatusBadge.textContent = `Trained (${ml.model_type.toUpperCase()} • ${ml.classes.length} classes)`;
+    mlStatusBadge.classList.add("badge-ok");
+    if (typeof ml.cv_accuracy === "number") {
+      mlAccBadge.classList.remove("hidden");
+      mlAccBadge.textContent = `CV Acc: ${(ml.cv_accuracy * 100).toFixed(0)}% (${ml.train_time_ms} ms)`;
+    }
+    deskHint.textContent = `Model active for [${ml.classes.map(prettyLabel).join(", ")}]. Tap anywhere on your desk!`;
+  } else {
+    mlStatusBadge.textContent = `Collecting Samples (${ml.total_samples} total)`;
+    mlStatusBadge.classList.remove("badge-ok");
+    mlAccBadge.classList.add("hidden");
+    predictionPill.textContent = "Waiting for trained model…";
+    predictionPill.classList.remove("confident");
+    probBars.classList.add("hidden");
+  }
+
+  // Recording banner
+  if (ml.recording_label) {
+    const cnt = ml.counts[ml.recording_label] || 0;
+    recordingBanner.classList.remove("hidden");
+    recordingText.textContent = `RECORDING "${prettyLabel(ml.recording_label)}" — tap your desk now! (${cnt} / ${TARGET_SAMPLES} samples)`;
+  } else {
+    recordingBanner.classList.add("hidden");
+  }
+
+  // Render class recording cards
+  classGrid.innerHTML = "";
+  for (const [label, count] of Object.entries(ml.counts || {})) {
+    const isRec = ml.recording_label === label;
+    const isReady = count >= (ml.min_samples_per_class || 3);
+    const pct = Math.min(100, (count / TARGET_SAMPLES) * 100);
+
+    const card = document.createElement("div");
+    card.className = `class-card ${isRec ? "recording" : ""} ${isReady ? "ready" : ""}`;
+    card.innerHTML = `
+      <div class="class-card-top">
+        <span class="class-name" title="${label}">${prettyLabel(label)}</span>
+        <span class="class-count">${count}/${TARGET_SAMPLES}</span>
+      </div>
+      <div class="class-progress-track">
+        <div class="class-progress-fill" style="width:${pct.toFixed(0)}%"></div>
+      </div>
+      <div class="class-actions">
+        <button class="btn btn-small btn-rec ${isRec ? "btn-danger" : ""}" data-rec="${label}">
+          ${isRec ? "Stop" : "Record"}
+        </button>
+        <button class="btn btn-small btn-ghost" title="Undo last sample" data-undo="${label}" ${count === 0 ? "disabled" : ""}>↩</button>
+        <button class="btn btn-small btn-ghost" title="Clear class" data-clear="${label}" ${count === 0 ? "disabled" : ""}>✕</button>
+      </div>
+    `;
+    classGrid.appendChild(card);
+  }
+
+  // Wire card buttons
+  classGrid.querySelectorAll("[data-rec]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const lbl = btn.getAttribute("data-rec");
+      if (currentMlState?.recording_label === lbl) {
+        mlPost("/api/ml/record/stop");
+      } else {
+        mlPost("/api/ml/record/start", { label: lbl });
+      }
+    });
+  });
+
+  classGrid.querySelectorAll("[data-undo]").forEach((btn) => {
+    btn.addEventListener("click", () => mlPost("/api/ml/sample/undo", { label: btn.getAttribute("data-undo") }));
+  });
+
+  classGrid.querySelectorAll("[data-clear]").forEach((btn) => {
+    btn.addEventListener("click", () => mlPost("/api/ml/sample/clear", { label: btn.getAttribute("data-clear") }));
+  });
+
+  btnTrainDesk.disabled = !ml.can_train;
+  if (ml.model_type) {
+    selectModelType.value = ml.model_type;
+  }
+
+  // Top learned features strip
+  if (ml.top_features && ml.top_features.length) {
+    topFeaturesBar.classList.remove("hidden");
+    topFeaturesPills.innerHTML = ml.top_features
+      .map((tf) => `<span class="tf-pill">${tf.name} (${Math.round(tf.weight * 100)}%)</span>`)
+      .join("");
+  } else {
+    topFeaturesBar.classList.add("hidden");
+  }
+}
+
+function renderPrediction(pred) {
+  if (!pred) return;
+  const pct = Math.round((pred.confidence || 0) * 100);
+  if (pred.confident) {
+    predictionPill.textContent = `${prettyLabel(pred.label).toUpperCase()} • ${pct}%`;
+    predictionPill.classList.add("confident");
+  } else {
+    predictionPill.textContent = `Uncertain (${prettyLabel(pred.raw_label)} ${pct}%)`;
+    predictionPill.classList.remove("confident");
+  }
+
+  const entries = Object.entries(pred.probabilities || {});
+  if (entries.length) {
+    probBars.classList.remove("hidden");
+    probBars.innerHTML = entries
+      .map(([lbl, p], idx) => {
+        const w = Math.round(p * 100);
+        const win = idx === 0 && pred.confident ? "winner" : "";
+        return `
+          <div class="prob-item ${win}">
+            <div class="prob-row">
+              <span>${prettyLabel(lbl)}</span>
+              <span>${w}%</span>
+            </div>
+            <div class="prob-track">
+              <div class="prob-fill" style="width:${w}%"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+}
+
+btnStopRecord.addEventListener("click", () => mlPost("/api/ml/record/stop"));
+
+btnAddClass.addEventListener("click", async () => {
+  const val = inputCustomLabel.value.trim();
+  if (!val) return;
+  await mlPost("/api/ml/record/start", { label: val });
+  inputCustomLabel.value = "";
+});
+
+inputCustomLabel.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") btnAddClass.click();
+});
+
+btnTrainDesk.addEventListener("click", async () => {
+  btnTrainDesk.disabled = true;
+  btnTrainDesk.textContent = "Training…";
+  try {
+    const res = await mlPost("/api/ml/train", { model_type: selectModelType.value });
+    if (!res.ok && res.error) alert(res.error);
+  } finally {
+    btnTrainDesk.textContent = "Train This Desk";
+    if (currentMlState) btnTrainDesk.disabled = !currentMlState.can_train;
+  }
+});
+
+btnResetMl.addEventListener("click", () => {
+  if (confirm("Clear all recorded desk samples and reset the trained model?")) {
+    mlPost("/api/ml/sample/clear", { all: true });
+  }
+});
+
 // Trigger desk ripple on a verified desk impact
 function triggerDeskRipple(zone) {
   pulseDot.classList.add("spike");
@@ -584,12 +790,29 @@ function handleImpactEvent(ev, isReplay = false) {
   }
 
   metricEvent.classList.remove("valid", "rejected");
+  const pred = ev.prediction;
+  const rec = ev.recorded;
+
   if (ev.accepted) {
-    metricEvent.textContent = f
-      ? `VALID • ${f.dominant_freq_hz.toFixed(0)} Hz`
-      : `VALID (${m.peak_mag.toFixed(1)} m/s²)`;
-    metricEvent.classList.add("valid");
-    if (!isReplay) triggerDeskRipple("center");
+    if (rec) {
+      metricEvent.textContent = `SAVED → ${prettyLabel(rec.label)} (#${rec.count})`;
+      metricEvent.classList.add("valid");
+      if (!isReplay) triggerDeskRipple(rec.label.includes("left") ? "left" : rec.label.includes("right") ? "right" : "center");
+    } else if (pred) {
+      const pct = Math.round(pred.confidence * 100);
+      metricEvent.textContent = pred.confident
+        ? `${prettyLabel(pred.label)} (${pct}%)`
+        : `Uncertain (${pct}%)`;
+      metricEvent.classList.add("valid");
+      renderPrediction(pred);
+      if (!isReplay && pred.confident) triggerDeskRipple(pred.zone);
+    } else {
+      metricEvent.textContent = f
+        ? `VALID • ${f.dominant_freq_hz.toFixed(0)} Hz`
+        : `VALID (${m.peak_mag.toFixed(1)} m/s²)`;
+      metricEvent.classList.add("valid");
+      if (!isReplay) triggerDeskRipple("center");
+    }
   } else {
     metricEvent.textContent = "Filtered Noise";
     metricEvent.classList.add("rejected");
@@ -600,12 +823,15 @@ function handleImpactEvent(ev, isReplay = false) {
 
   const audioNote = fp?.audio_active ? ` | Mic: ${Math.round(f.audio_centroid_hz)} Hz` : "";
   const freqNote = f ? `FFT: ${f.dominant_freq_hz.toFixed(1)} Hz (ctr ${f.spectral_centroid_hz.toFixed(1)})` : "";
+  let badgeText = ev.accepted ? "VALID IMPACT" : "REJECTED";
+  if (rec) badgeText = `RECORDED → ${prettyLabel(rec.label).toUpperCase()} #${rec.count}`;
+  else if (pred && pred.confident) badgeText = `${prettyLabel(pred.label).toUpperCase()} • ${Math.round(pred.confidence * 100)}%`;
 
   const item = document.createElement("div");
   item.className = `event-item ${ev.accepted ? "valid" : "rejected"}`;
   item.innerHTML = `
     <div class="event-top">
-      <span class="event-tag">${ev.accepted ? "VALID IMPACT" : "REJECTED"}</span>
+      <span class="event-tag">${badgeText}</span>
       <span class="snapshot-meta">#${ev.id} • ${m.duration_ms.toFixed(0)} ms</span>
     </div>
     <div class="event-reason">${ev.reason}</div>
@@ -677,6 +903,7 @@ function updateStatus(msg) {
   }
 
   syncDspUI(msg.dsp);
+  renderMlState(msg.ml);
 }
 
 // WebSocket connection with automatic reconnect

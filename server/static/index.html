@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Seismic Desk — Vibration Fingerprinting &amp; Audio Fusion</title>
-  <link rel="stylesheet" href="/static/style.css?v=4.0" />
+  <title>Seismic Desk — 60-Second Desk Calibration (ML)</title>
+  <link rel="stylesheet" href="/static/style.css?v=5.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -14,7 +14,7 @@
         <div class="brand-dot" id="pulseDot"></div>
         <div>
           <h1>Seismic Desk</h1>
-          <span class="subtitle">Lesson 4 • FFT Vibration Fingerprinting + Audio Fusion</span>
+          <span class="subtitle">Lesson 5 • 60-Second "Train This Desk" Self-Calibration (scikit-learn)</span>
         </div>
       </div>
 
@@ -251,20 +251,72 @@
       </div>
     </section>
 
-    <!-- Desk Surface Preview -->
+    <!-- Lesson 5: 60-Second "Train This Desk" Self-Calibration Panel -->
+    <section class="panel ml-panel">
+      <div class="panel-header">
+        <div>
+          <h2>60-Second Desk Calibration ("Train This Desk")</h2>
+          <p class="hint">Click <strong>Record</strong> on any zone or object, tap ~8–10 times, then hit <strong>Train This Desk</strong> — adapts to wood, glass, or metal in under 1 second!</p>
+        </div>
+        <div class="ml-header-badges">
+          <span class="badge" id="mlStatusBadge">Not Trained Yet</span>
+          <span class="badge badge-ok hidden" id="mlAccBadge">CV Acc: —</span>
+        </div>
+      </div>
+
+      <!-- Active Recording Banner -->
+      <div class="recording-banner hidden" id="recordingBanner">
+        <div class="rec-left">
+          <span class="rec-dot"></span>
+          <span id="recordingText">RECORDING: LEFT — tap your desk now!</span>
+        </div>
+        <button id="btnStopRecord" class="btn btn-small btn-danger">Stop Recording</button>
+      </div>
+
+      <!-- Class Recording Cards -->
+      <div class="class-grid" id="classGrid"></div>
+
+      <!-- Add Custom Label + Train Controls -->
+      <div class="ml-toolbar">
+        <div class="custom-label-row">
+          <input type="text" id="inputCustomLabel" class="text-input" placeholder="Add custom class (e.g. notebook, phone)…" maxlength="24" />
+          <button id="btnAddClass" class="btn btn-small">+ Add Class</button>
+        </div>
+
+        <div class="train-controls">
+          <select id="selectModelType" class="select-input" aria-label="ML Model">
+            <option value="rf">Random Forest (Recommended)</option>
+            <option value="knn">k-Nearest Neighbors (k-NN)</option>
+          </select>
+          <button id="btnTrainDesk" class="btn btn-train" disabled>Train This Desk</button>
+          <button id="btnResetMl" class="btn btn-ghost btn-small">Reset All</button>
+        </div>
+      </div>
+
+      <!-- Top Discriminating Features learned for THIS desk -->
+      <div class="top-features-bar hidden" id="topFeaturesBar">
+        <span class="tf-label">Top clues learned for your desk:</span>
+        <div class="tf-pills" id="topFeaturesPills"></div>
+      </div>
+    </section>
+
+    <!-- Live Interactive Desk Surface + Prediction Confidence -->
     <section class="panel desk-panel">
       <div class="panel-header">
         <div>
-          <h2>Desk Surface Preview</h2>
-          <p class="hint">Fingerprints are now ready (28 features per hit)! Next up in Lesson 5: <strong>60-Second "Train This Desk" ML Calibration</strong> to light up Left / Center / Right &amp; Objects.</p>
+          <h2>Live Interactive Desk Surface</h2>
+          <p class="hint" id="deskHint">Record at least 2 zones/objects above and click <strong>Train This Desk</strong> to unlock real Left / Center / Right &amp; Object recognition!</p>
         </div>
-        <span class="badge">Redmi Note 8 Pro (Flat)</span>
+        <div class="prediction-pill" id="predictionPill">Waiting for trained model…</div>
       </div>
+
+      <!-- Live Per-Class Confidence Bars -->
+      <div class="prob-bars hidden" id="probBars"></div>
 
       <div class="desk-surface" id="deskSurface">
         <div class="zone" id="zoneLeft">
           <span class="zone-title">LEFT ZONE</span>
-          <span class="zone-sub">Top Mic Side</span>
+          <span class="zone-sub" id="zoneLeftSub">Top Mic Side</span>
         </div>
         <div class="zone zone-center" id="zoneCenter">
           <div class="phone-outline" id="phoneOutline">
@@ -272,16 +324,17 @@
             <span>Redmi Note 8 Pro</span>
           </div>
           <span class="zone-title">CENTER ZONE</span>
+          <span class="zone-sub" id="zoneCenterSub">Objects &amp; Center Knocks</span>
         </div>
         <div class="zone" id="zoneRight">
           <span class="zone-title">RIGHT ZONE</span>
-          <span class="zone-sub">Bottom Mic Side</span>
+          <span class="zone-sub" id="zoneRightSub">Bottom Mic Side</span>
         </div>
         <div class="ripple" id="deskRipple"></div>
       </div>
     </section>
   </div>
 
-  <script src="/static/app.js?v=4.0"></script>
+  <script src="/static/app.js?v=5.0"></script>
 </body>
 </html>

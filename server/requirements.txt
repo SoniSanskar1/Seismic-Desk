@@ -6,3 +6,7 @@ websockets>=13.0
 # Digital Signal Processing & Vibration Fingerprinting (FFT)
 numpy>=1.26.0
 scipy>=1.13.0
+
+# 60-Second Desk Self-Calibration (Machine Learning)
+scikit-learn>=1.5.0
+joblib>=1.4.0
