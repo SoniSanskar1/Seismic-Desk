@@ -90,10 +90,11 @@ class ImpactDetector:
     _trigger_index: int = 0
     _cooldown_until_ms: float = 0.0
 
-    # Counters for dashboard telemetry
+    # Counters & recent history for dashboard telemetry (survives browser refresh)
     event_counter: int = 0
     accepted_count: int = 0
     rejected_count: int = 0
+    recent_events: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=10))
 
     def reset_baseline(self) -> None:
         """Re-zero gravity/tilt baseline (called on sensor connect or 'Tare / Zero Flat')."""
@@ -268,7 +269,7 @@ class ImpactDetector:
         step = max(1, len(samples) // 120)
         trig_preview = self._trigger_index // step
 
-        return {
+        event = {
             "type": "impact_event",
             "id": self.event_counter,
             "ts": wall_ts_ms,
@@ -295,3 +296,5 @@ class ImpactDetector:
                 "noise_floor": round(self.noise_floor, 4),
             },
         }
+        self.recent_events.append(event)
+        return event

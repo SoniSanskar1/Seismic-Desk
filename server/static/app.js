@@ -308,7 +308,7 @@ function drawSnapshot(event) {
 }
 
 // Handle a completed 250 ms DSP impact_event from the server
-function handleImpactEvent(ev) {
+function handleImpactEvent(ev, isReplay = false) {
   lastSnapshot = ev;
   drawSnapshot(ev);
 
@@ -324,12 +324,12 @@ function handleImpactEvent(ev) {
     : `#${ev.id} — REJECTED NOISE`;
   snapshotMeta.textContent = `${m.duration_ms.toFixed(0)} ms • ${m.sample_count} samples • Crest ${m.crest_factor.toFixed(2)}×`;
 
-  // Update top verdict card + Desk ripple ONLY on valid desk impacts
+  // Update top verdict card + Desk ripple ONLY on live valid desk impacts
   metricEvent.classList.remove("valid", "rejected");
   if (ev.accepted) {
     metricEvent.textContent = `VALID (${m.peak_mag.toFixed(1)} m/s²)`;
     metricEvent.classList.add("valid");
-    triggerDeskRipple("center");
+    if (!isReplay) triggerDeskRipple("center");
   } else {
     metricEvent.textContent = "Filtered Noise";
     metricEvent.classList.add("rejected");
@@ -424,7 +424,12 @@ function connectDashboard() {
     if (msg.type === "sensor_frame") {
       pushSample(msg);
     } else if (msg.type === "impact_event") {
-      handleImpactEvent(msg);
+      handleImpactEvent(msg, false);
+    } else if (msg.type === "recent_events" && Array.isArray(msg.events)) {
+      eventLog.innerHTML = "";
+      for (const ev of msg.events) {
+        handleImpactEvent(ev, true);
+      }
     } else if (msg.type === "status") {
       updateSensorStatus(msg.sensor_connected, msg.sensor_source, msg.dsp);
     }

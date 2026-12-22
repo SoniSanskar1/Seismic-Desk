@@ -87,6 +87,11 @@ class SeismicHub:
         await ws.accept()
         self.dashboards.add(ws)
         await ws.send_text(json.dumps(self.status_payload()))
+        if self.detector.recent_events:
+            await ws.send_text(json.dumps({
+                "type": "recent_events",
+                "events": list(self.detector.recent_events),
+            }))
 
     def disconnect_dashboard(self, ws: WebSocket) -> None:
         self.dashboards.discard(ws)
@@ -341,8 +346,17 @@ async def lifespan(_app: FastAPI):
             udp_transport.close()
 
 
-app = FastAPI(title="Seismic Desk Server", version="0.3.0 (Lesson 3 — DSP Impact Detector)", lifespan=lifespan)
+app = FastAPI(title="Seismic Desk Server", version="0.3.1 (DSP Impact Detector)", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.middleware("http")
+async def disable_static_cache(request: Request, call_next):
+    """Prevent browsers from caching stale JS/CSS across updates."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
 
 
 @app.get("/")
