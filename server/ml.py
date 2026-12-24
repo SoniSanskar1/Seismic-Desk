@@ -1,17 +1,16 @@
 """
-Seismic Desk — 60-Second Self-Calibration Machine Learning Engine
-==================================================================
-Trains a custom classifier for ANY physical desk (wood, glass, metal) in < 1 second
-using ~8–10 recorded impacts per zone or object:
-
-  1. Record Mode:   Each valid 250 ms impact appends its 28-feature vector to the active label.
-  2. Train Mode:    StandardScaler + RandomForest (or k-NN) trains in milliseconds and reports
-                    honest Stratified K-Fold cross-validation accuracy + top discriminating features.
-  3. Live Predict:  Every new valid desk impact is classified in < 2 ms with per-class probabilities!
-  4. Persistence:   Automatically saves & reloads your calibrated desk profile in `models/desk_profile.joblib`.
+Seismic Desk — Multi-Desk 60-Second Self-Calibration ML Engine
+===============================================================
+Supports multiple saved physical desks (e.g. "Home Desk", "Office Glass Desk",
+"Cafe Table") in `models/desks/*.joblib`, each trained in < 1 second with:
+  - VarianceThreshold + StandardScaler + RandomForest (or k-NN)
+  - Stratified K-Fold cross-validation accuracy + Top learned features
+  - Probability Margin + Out-of-Distribution (OOD) cluster boundary guard
+  - Dedicated Noise/Ignore class support
 """
 
 from pathlib import Path
+import shutil
 import time
 from typing import Any
 
@@ -42,14 +41,34 @@ def infer_zone(label: str) -> str:
     return "center"
 
 
-class DeskClassifier:
-    """Manages sample collection, fast desk calibration training, and real-time inference."""
+def slugify_desk(name: str) -> str:
+    clean = "".join(c if c.isalnum() else "_" for c in name.strip().lower()).strip("_")[:28]
+    return clean or "home_desk"
 
-    def __init__(self, model_path: Path) -> None:
-        self.model_path = model_path
+
+class DeskClassifier:
+    """Manages multi-desk sample storage, fast training, OOD rejection, and inference."""
+
+    def __init__(self, models_root: Path, legacy_model_path: Path | None = None) -> None:
+        self.desks_dir = models_root / "desks"
+        self.desks_dir.mkdir(parents=True, exist_ok=True)
+
+        # Auto-migrate legacy single-desk file into `desks/home_desk.joblib`
+        default_file = self.desks_dir / "home_desk.joblib"
+        if legacy_model_path and legacy_model_path.exists() and not default_file.exists():
+            try:
+                shutil.copy2(legacy_model_path, default_file)
+            except OSError:
+                pass
+
+        self.active_desk_id: str = "home_desk"
+        self.active_desk_name: str = "Home Desk"
+        self._reset_memory_state()
+        self._load_active_desk()
+
+    def _reset_memory_state(self) -> None:
         self.samples: dict[str, list[list[float]]] = {lbl: [] for lbl in DEFAULT_LABELS}
         self.recording_label: str | None = None
-
         self.pipeline: Pipeline | None = None
         self.classes: list[str] = []
         self.model_type: str = "rf"
@@ -57,27 +76,88 @@ class DeskClassifier:
         self.train_time_ms: float | None = None
         self.top_features: list[dict[str, Any]] = []
         self.last_trained_at: int | None = None
-        # Out-of-Distribution (OOD) cluster boundaries in scaled feature space
-        # Rejects unfamiliar desk movements (mouse slams, bumping desk leg, headphones)
         self.class_centroids: dict[str, list[float]] = {}
         self.class_radii: dict[str, float] = {}
 
-        # Gesture gate: require 2 knocks within 1.2s for selected labels (prevents wrist-rest triggers!)
-        self.double_knock_labels: set[str] = {"center"}
-        self.double_knock_window_ms: float = 1200.0
-        self._pending_knocks: dict[str, float] = {}
-
-        self._load_if_exists()
+    @property
+    def model_path(self) -> Path:
+        return self.desks_dir / f"{self.active_desk_id}.joblib"
 
     @property
     def is_trained(self) -> bool:
         return self.pipeline is not None and len(self.classes) >= 2
 
-    def _load_if_exists(self) -> None:
+    def list_desks(self) -> list[dict[str, Any]]:
+        desks: dict[str, dict[str, Any]] = {
+            "home_desk": {"id": "home_desk", "name": "Home Desk", "trained": False, "classes": 0}
+        }
+        for path in sorted(self.desks_dir.glob("*.joblib")):
+            desk_id = path.stem
+            name = desk_id.replace("_", " ").title()
+            trained = False
+            n_classes = 0
+            try:
+                meta = joblib.load(path)
+                name = str(meta.get("desk_name") or name)
+                trained = meta.get("pipeline") is not None and meta.get("feature_names") == FEATURE_NAMES
+                n_classes = len(meta.get("classes", [])) if trained else 0
+            except Exception:
+                pass
+            desks[desk_id] = {"id": desk_id, "name": name, "trained": trained, "classes": n_classes}
+
+        if self.active_desk_id not in desks:
+            desks[self.active_desk_id] = {
+                "id": self.active_desk_id,
+                "name": self.active_desk_name,
+                "trained": self.is_trained,
+                "classes": len(self.classes),
+            }
+        else:
+            desks[self.active_desk_id]["name"] = self.active_desk_name
+            desks[self.active_desk_id]["trained"] = self.is_trained
+            desks[self.active_desk_id]["classes"] = len(self.classes)
+        return list(desks.values())
+
+    def create_desk(self, name: str) -> dict[str, Any]:
+        clean_name = name.strip()[:32]
+        if not clean_name:
+            raise ValueError("Desk name cannot be empty")
+        desk_id = slugify_desk(clean_name)
+        self.active_desk_id = desk_id
+        self.active_desk_name = clean_name
+        self._reset_memory_state()
+        self._save()
+        return self.status()
+
+    def switch_desk(self, desk_id: str) -> dict[str, Any]:
+        clean_id = slugify_desk(desk_id)
+        self.active_desk_id = clean_id
+        self.active_desk_name = clean_id.replace("_", " ").title()
+        self._reset_memory_state()
+        self._load_active_desk()
+        return self.status()
+
+    def delete_desk(self, desk_id: str) -> dict[str, Any]:
+        clean_id = slugify_desk(desk_id)
+        if clean_id == "home_desk":
+            raise ValueError("Cannot delete default Home Desk (use Reset All instead).")
+        target = self.desks_dir / f"{clean_id}.joblib"
+        if target.exists():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        if self.active_desk_id == clean_id:
+            return self.switch_desk("home_desk")
+        return self.status()
+
+    def _load_active_desk(self) -> None:
         if not self.model_path.exists():
             return
         try:
             saved = joblib.load(self.model_path)
+            if saved.get("desk_name"):
+                self.active_desk_name = str(saved["desk_name"])
             if saved.get("feature_names") != FEATURE_NAMES:
                 return
             loaded_samples = saved.get("samples", {})
@@ -92,14 +172,16 @@ class DeskClassifier:
             self.last_trained_at = saved.get("last_trained_at")
             self.class_centroids = dict(saved.get("class_centroids", {}))
             self.class_radii = dict(saved.get("class_radii", {}))
-            print(f"[ML] Loaded calibrated desk profile ({len(self.classes)} classes) from {self.model_path.name}")
+            print(f"[ML] Loaded desk '{self.active_desk_name}' ({len(self.classes)} classes)")
         except Exception as exc:
-            print(f"[ML] Could not load saved profile: {exc}")
+            print(f"[ML] Could not load saved desk profile: {exc}")
 
     def _save(self) -> None:
-        self.model_path.parent.mkdir(parents=True, exist_ok=True)
+        self.desks_dir.mkdir(parents=True, exist_ok=True)
         joblib.dump(
             {
+                "desk_id": self.active_desk_id,
+                "desk_name": self.active_desk_name,
                 "feature_names": FEATURE_NAMES,
                 "samples": self.samples,
                 "pipeline": self.pipeline,
@@ -146,16 +228,7 @@ class DeskClassifier:
 
     def clear_samples(self, label: str | None = None, clear_all: bool = False) -> None:
         if clear_all:
-            self.samples = {lbl: [] for lbl in DEFAULT_LABELS}
-            self.recording_label = None
-            self.pipeline = None
-            self.classes = []
-            self.cv_accuracy = None
-            self.train_time_ms = None
-            self.top_features = []
-            self.last_trained_at = None
-            self.class_centroids = {}
-            self.class_radii = {}
+            self._reset_memory_state()
             if self.model_path.exists():
                 try:
                     self.model_path.unlink()
@@ -174,7 +247,7 @@ class DeskClassifier:
         return [lbl for lbl, vecs in self.samples.items() if len(vecs) >= MIN_SAMPLES_PER_CLASS]
 
     def train(self, model_type: str = "rf") -> dict[str, Any]:
-        """Train StandardScaler + RandomForest (or k-NN) on all classes with >= 3 samples."""
+        """Train VarianceThreshold + StandardScaler + RandomForest/k-NN in < 1 second."""
         ready = self.trainable_classes()
         if len(ready) < 2:
             raise ValueError(
@@ -200,7 +273,7 @@ class DeskClassifier:
             clf = KNeighborsClassifier(n_neighbors=k, weights="distance")
         else:
             clf = RandomForestClassifier(
-                n_estimators=120,
+                n_estimators=140,
                 max_depth=8,
                 min_samples_leaf=1,
                 random_state=42,
@@ -212,7 +285,6 @@ class DeskClassifier:
             ("clf", clf),
         ])
 
-        # Honest Stratified K-Fold Cross-Validation accuracy
         min_count = min(len(self.samples[lbl]) for lbl in ready)
         n_splits = min(5, min_count)
         if n_splits >= 2:
@@ -222,11 +294,9 @@ class DeskClassifier:
         else:
             cv_acc = 1.0
 
-        # Fit final model on 100% of recorded samples
         pipe.fit(X, y)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-        # Compute per-class scaled centroids & Out-of-Distribution (OOD) rejection radii
         var_step: VarianceThreshold = pipe.named_steps["var"]
         scaler: StandardScaler = pipe.named_steps["scaler"]
         X_scaled = scaler.transform(var_step.transform(X))
@@ -240,7 +310,6 @@ class DeskClassifier:
             radii[str(lbl)] = round(max(5.5, max_d * 1.55), 3)
             centroids[str(lbl)] = [float(v) for v in centroid]
 
-        # Extract top 5 most informative features mapped back to original FEATURE_NAMES
         kept_indices = var_step.get_support(indices=True)
         top_feats: list[dict[str, Any]] = []
         if chosen == "rf" and hasattr(clf, "feature_importances_"):
@@ -267,13 +336,8 @@ class DeskClassifier:
         self._save()
         return self.status()
 
-    def set_double_knock_labels(self, labels: list[str]) -> list[str]:
-        self.double_knock_labels = {str(lbl).strip().lower() for lbl in labels if str(lbl).strip()}
-        self._pending_knocks.clear()
-        return sorted(self.double_knock_labels)
-
     def predict(self, vector: list[float]) -> dict[str, Any] | None:
-        """Predict the desk zone/object in < 2 ms and apply the Double-Knock gesture gate."""
+        """Predict the desk zone/object in < 2 ms with OOD anomaly rejection."""
         if not self.is_trained or self.pipeline is None:
             return None
 
@@ -291,10 +355,8 @@ class DeskClassifier:
             for lbl, p in sorted(zip(self.classes, probs), key=lambda kv: kv[1], reverse=True)
         }
 
-        # Check Out-of-Distribution (OOD) distance to predicted class cluster
         ood_rejected = False
         ood_distance = 0.0
-        ood_limit = 999.0
         if best_label in self.class_centroids and best_label in self.class_radii:
             var_step = self.pipeline.named_steps.get("var")
             scaler: StandardScaler = self.pipeline.named_steps["scaler"]
@@ -303,41 +365,13 @@ class DeskClassifier:
             centroid = np.array(self.class_centroids[best_label], dtype=np.float64)
             if len(x_scaled) == len(centroid):
                 ood_distance = float(np.linalg.norm(x_scaled - centroid))
-                ood_limit = float(self.class_radii[best_label])
-                if ood_distance > ood_limit:
+                if ood_distance > float(self.class_radii[best_label]):
                     ood_rejected = True
 
         confident = (best_conf >= CONFIDENCE_THRESHOLD) and (margin >= MIN_PROB_MARGIN) and (not ood_rejected)
         ignored_class = any(tok in best_label.lower() for tok in ("noise", "typing", "ignore", "mouse"))
         ignored = (best_conf >= 0.45 and ignored_class) or ood_rejected
-
-        # Apply Double-Knock gate (e.g. Center requires >=2 knocks within 1.2s so wrist rests don't fire)
-        now_ms = time.monotonic() * 1000.0
-        requires_double = confident and (not ignored) and (best_label in self.double_knock_labels)
-        triggered = confident and (not ignored)
-        combo_count = 1
-        required_count = 2 if requires_double else 1
-        if ood_rejected:
-            gesture_state = "rejected_unknown"
-        elif ignored:
-            gesture_state = "ignored"
-        elif triggered:
-            gesture_state = "triggered"
-        else:
-            gesture_state = "uncertain"
-
-        if requires_double:
-            prev_ms = self._pending_knocks.get(best_label)
-            if prev_ms is not None and (now_ms - prev_ms) <= self.double_knock_window_ms:
-                del self._pending_knocks[best_label]
-                triggered = True
-                combo_count = 2
-                gesture_state = "double_knock_triggered"
-            else:
-                self._pending_knocks[best_label] = now_ms
-                triggered = False
-                combo_count = 1
-                gesture_state = "armed"
+        accepted_hit = confident and (not ignored)
 
         display_label = "unknown_movement" if ood_rejected else (best_label if (confident or ignored) else "uncertain")
 
@@ -350,11 +384,8 @@ class DeskClassifier:
             "ood_distance": round(ood_distance, 2),
             "confident": confident,
             "ignored": ignored,
-            "triggered": triggered,
-            "combo_count": combo_count,
-            "required_count": required_count,
-            "gesture_state": gesture_state,
-            "zone": infer_zone(best_label) if triggered else "center",
+            "accepted_hit": accepted_hit,
+            "zone": infer_zone(best_label) if accepted_hit else "center",
             "probabilities": prob_map,
         }
 
@@ -362,6 +393,9 @@ class DeskClassifier:
         counts = {lbl: len(vecs) for lbl, vecs in self.samples.items()}
         ready = self.trainable_classes()
         return {
+            "active_desk_id": self.active_desk_id,
+            "active_desk_name": self.active_desk_name,
+            "desks": self.list_desks(),
             "is_trained": self.is_trained,
             "recording_label": self.recording_label,
             "model_type": self.model_type,
@@ -375,6 +409,4 @@ class DeskClassifier:
             "train_time_ms": self.train_time_ms,
             "top_features": self.top_features,
             "last_trained_at": self.last_trained_at,
-            "double_knock_labels": sorted(self.double_knock_labels),
-            "double_knock_window_ms": self.double_knock_window_ms,
         }

@@ -27,11 +27,13 @@ from fastapi.staticfiles import StaticFiles
 from server.actions import ActionController
 from server.dsp import ImpactDetector
 from server.features import AudioRingBuffer, FEATURE_NAMES
+from server.gestures import ComboGestureEngine
 from server.ml import DeskClassifier
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "desk_profile.joblib"
-ACTIONS_PATH = Path(__file__).resolve().parent.parent / "models" / "actions_config.json"
+MODELS_ROOT = Path(__file__).resolve().parent.parent / "models"
+LEGACY_MODEL_PATH = MODELS_ROOT / "desk_profile.joblib"
+ACTIONS_PATH = MODELS_ROOT / "actions_config.json"
 UDP_PORT = 5555
 
 
@@ -60,11 +62,12 @@ class SeismicHub:
         self._packet_times: deque[float] = deque()
         # Remember latest gyroscope reading so batched sensors stay aligned
         self.latest_gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
-        # Synchronized Audio Ring Buffer + DSP Detector + ML Classifier + PC Actions
+        # Synchronized Audio + DSP Detector + Multi-Desk ML + Multi-Tap Combos + PC Actions
         self.audio_buffer = AudioRingBuffer()
         self.detector = ImpactDetector(audio_buffer=self.audio_buffer)
-        self.classifier = DeskClassifier(MODEL_PATH)
+        self.classifier = DeskClassifier(MODELS_ROOT, legacy_model_path=LEGACY_MODEL_PATH)
         self.actions = ActionController(ACTIONS_PATH)
+        self.combos = ComboGestureEngine(combo_window_ms=580.0, max_taps=3)
 
     @property
     def sensor_connected(self) -> bool:
@@ -94,6 +97,10 @@ class SeismicHub:
             "dsp": self.detector.stats(),
             "ml": self.classifier.status(),
             "actions": self.actions.status(),
+            "gestures": {
+                "combo_window_ms": self.combos.combo_window_ms,
+                "max_taps": self.combos.max_taps,
+            },
         }
 
     async def connect_dashboard(self, ws: WebSocket) -> None:
@@ -146,6 +153,20 @@ class SeismicHub:
             self._packet_times.clear()
             await self.broadcast(self.status_payload())
 
+    async def _handle_combo_commit(self, commit_payload: dict[str, Any]) -> None:
+        """Called by ComboGestureEngine when a 1x, 2x, or 3x multi-tap sequence commits."""
+        label = commit_payload["label"]
+        count = int(commit_payload["count"])
+        act_res = await asyncio.to_thread(self.actions.trigger_for_combo, label, count)
+        event = {
+            **commit_payload,
+            "type": "gesture_event",
+            "action": act_res,
+        }
+        await self.broadcast(event)
+        if act_res.get("fired"):
+            await self.broadcast(self.status_payload())
+
     async def emit_sensor_frame(
         self,
         *,
@@ -195,6 +216,7 @@ class SeismicHub:
             status_changed = False
             if impact_event.get("accepted") and vec:
                 if self.classifier.recording_label:
+                    self.combos.cancel_pending()
                     lbl = self.classifier.recording_label
                     count = self.classifier.add_sample(lbl, vec)
                     impact_event["recorded"] = {"label": lbl, "count": count}
@@ -203,13 +225,16 @@ class SeismicHub:
                     pred = self.classifier.predict(vec)
                     if pred is not None:
                         impact_event["prediction"] = pred
-                        if pred.get("triggered"):
-                            act_res = await asyncio.to_thread(
-                                self.actions.trigger_for_label, pred["label"]
+                        if pred.get("accepted_hit"):
+                            max_taps = self.actions.max_mapped_taps(pred["label"])
+                            combo_res = await self.combos.register_hit(
+                                label=pred["label"],
+                                zone=pred["zone"],
+                                confidence=pred["confidence"],
+                                max_mapped_taps=max_taps,
+                                on_commit=self._handle_combo_commit,
                             )
-                            impact_event["action"] = act_res
-                            if act_res.get("fired"):
-                                status_changed = True
+                            impact_event["combo"] = combo_res
 
             await self.broadcast(impact_event)
             if status_changed:
@@ -386,7 +411,7 @@ async def lifespan(_app: FastAPI):
             udp_transport.close()
 
 
-app = FastAPI(title="Seismic Desk Server", version="0.6.0 (PC Automation + Native Desk Console)", lifespan=lifespan)
+app = FastAPI(title="Seismic Desk Pro", version="2.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -494,31 +519,95 @@ async def ml_train(request: Request) -> dict[str, Any]:
     return {"ok": True, "ml": status}
 
 
-@app.post("/api/ml/gestures")
-async def ml_gestures(request: Request) -> dict[str, Any]:
-    """Configure which classes require a deliberate Double-Knock (2x) to trigger."""
+@app.post("/api/ml/desks/create")
+async def ml_desk_create(request: Request) -> dict[str, Any]:
+    """Create and switch to a fresh named physical desk profile."""
     body = await request.json()
-    labels = body.get("double_knock_labels", ["center"])
-    if not isinstance(labels, list):
-        return {"ok": False, "error": "Expected 'double_knock_labels' list"}
-    updated = hub.classifier.set_double_knock_labels(labels)
+    name = str(body.get("name", "")).strip()
+    try:
+        status = hub.classifier.create_desk(name)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    hub.combos.cancel_pending()
     await hub.broadcast(hub.status_payload())
-    return {"ok": True, "double_knock_labels": updated, "ml": hub.classifier.status()}
+    return {"ok": True, "ml": status}
+
+
+@app.post("/api/ml/desks/switch")
+async def ml_desk_switch(request: Request) -> dict[str, Any]:
+    """Switch active physical desk profile (e.g. Home Desk <-> Office Desk)."""
+    body = await request.json()
+    desk_id = str(body.get("desk_id", "home_desk")).strip()
+    status = hub.classifier.switch_desk(desk_id)
+    hub.combos.cancel_pending()
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "ml": status}
+
+
+@app.post("/api/ml/desks/delete")
+async def ml_desk_delete(request: Request) -> dict[str, Any]:
+    """Delete a saved custom desk profile."""
+    body = await request.json()
+    desk_id = str(body.get("desk_id", "")).strip()
+    try:
+        status = hub.classifier.delete_desk(desk_id)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "ml": status}
+
+
+@app.post("/api/gestures/config")
+async def gestures_config(request: Request) -> dict[str, Any]:
+    """Adjust the multi-tap combo window (ms) for 1x / 2x / 3x tap detection."""
+    body = await request.json()
+    if "combo_window_ms" in body:
+        hub.combos.set_window_ms(float(body["combo_window_ms"]))
+    await hub.broadcast(hub.status_payload())
+    return {
+        "ok": True,
+        "gestures": {"combo_window_ms": hub.combos.combo_window_ms, "max_taps": hub.combos.max_taps},
+    }
 
 
 @app.get("/api/actions/status")
 async def actions_status() -> dict[str, Any]:
-    """Return PC automation arm/disarm state, action catalog, and label mappings."""
+    """Return PC automation profiles, multi-tap mappings, custom macros, and history."""
     return hub.actions.status()
 
 
 @app.post("/api/actions/config")
 async def actions_config(request: Request) -> dict[str, Any]:
-    """Arm/disarm PC actions or update class-to-Windows-shortcut mappings."""
+    """Arm/disarm PC actions, switch preset profiles, or update 1x/2x/3x mappings."""
     body = await request.json()
     updated = hub.actions.update_config(body if isinstance(body, dict) else {})
     await hub.broadcast(hub.status_payload())
     return {"ok": True, "actions": updated}
+
+
+@app.post("/api/actions/custom/add")
+async def actions_custom_add(request: Request) -> dict[str, Any]:
+    """Create a custom user hotkey or URL launch action."""
+    body = await request.json()
+    try:
+        created = hub.actions.add_custom_action(
+            label=str(body.get("label", "")),
+            kind=str(body.get("kind", "hotkey")),
+            value=str(body.get("value", "")),
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "created": created, "actions": hub.actions.status()}
+
+
+@app.post("/api/actions/custom/delete")
+async def actions_custom_delete(request: Request) -> dict[str, Any]:
+    """Delete a custom macro action."""
+    body = await request.json()
+    ok = hub.actions.delete_custom_action(str(body.get("action_id", "")))
+    await hub.broadcast(hub.status_payload())
+    return {"ok": ok, "actions": hub.actions.status()}
 
 
 @app.post("/api/actions/test")

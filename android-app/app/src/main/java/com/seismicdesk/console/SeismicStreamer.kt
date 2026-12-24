@@ -239,34 +239,49 @@ class SeismicStreamer(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (!text.contains("\"impact_event\"")) return
+                if (!text.contains("\"impact_event\"") && !text.contains("\"gesture_event\"")) return
                 try {
                     val msg = JSONObject(text)
-                    if (msg.optString("type") != "impact_event") return
-                    val pred = msg.optJSONObject("prediction") ?: return
-                    val act = msg.optJSONObject("action")
+                    val msgType = msg.optString("type")
 
+                    if (msgType == "gesture_event") {
+                        val label = msg.optString("label", "impact")
+                        val count = msg.optInt("count", 1)
+                        val zone = msg.optString("zone", "center")
+                        val confPct = (msg.optDouble("confidence", 1.0) * 100.0).toInt()
+                        val act = msg.optJSONObject("action")
+                        val mult = if (count >= 2) " ${count}×" else ""
+                        val actionText = if (act != null && act.optBoolean("fired", false)) {
+                            "PC: ${act.optString("action_label", "")}"
+                        } else {
+                            ""
+                        }
+                        _state.update {
+                            it.copy(
+                                lastPredictionLabel = "${label.uppercase()}$mult",
+                                lastPredictionZone = zone,
+                                lastConfidencePct = confPct,
+                                lastActionText = actionText,
+                            )
+                        }
+                        return
+                    }
+
+                    if (msgType != "impact_event") return
+                    val pred = msg.optJSONObject("prediction") ?: return
+                    val combo = msg.optJSONObject("combo")
                     val label = pred.optString("label", "impact")
                     val confPct = (pred.optDouble("confidence", 0.0) * 100.0).toInt()
                     val zone = pred.optString("zone", "center")
-                    val stateStr = pred.optString("gesture_state", "")
-                    val combo = pred.optInt("combo_count", 1)
 
                     val niceTitle = when {
                         pred.optBoolean("ood_rejected", false) -> "IGNORED (Unknown)"
                         pred.optBoolean("ignored", false) -> "IGNORED (Noise)"
-                        stateStr == "armed" -> "${label.uppercase()} (1/2)"
-                        pred.optBoolean("triggered", false) -> {
-                            val mult = if (combo >= 2) " 2×" else ""
-                            "${label.uppercase()}$mult"
+                        combo != null && combo.optString("state") == "collecting" -> {
+                            "${label.uppercase()} (${combo.optInt("count", 1)}/${combo.optInt("max_taps", 2)}…)"
                         }
+                        pred.optBoolean("accepted_hit", false) -> label.uppercase()
                         else -> "UNCERTAIN"
-                    }
-
-                    val actionText = if (act != null && act.optBoolean("fired", false)) {
-                        "PC: ${act.optString("action_label", "")}"
-                    } else {
-                        ""
                     }
 
                     _state.update {
@@ -274,7 +289,6 @@ class SeismicStreamer(
                             lastPredictionLabel = niceTitle,
                             lastPredictionZone = zone,
                             lastConfidencePct = confPct,
-                            lastActionText = actionText,
                         )
                     }
                 } catch (_: Exception) {

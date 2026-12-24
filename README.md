@@ -2,14 +2,14 @@
 
 Turn any ordinary desk (wood, glass, or metal) into a smart interactive touch, zone-tap, and object-recognition surface using only a **Redmi Note 8 Pro** lying flat on the table — zero external hardware.
 
-## Features
+## Features (Seismic Desk Pro v2.0)
 
-- **Real-Time High-Speed Sensor Fusion:** Streams raw `SENSOR_DELAY_FASTEST` (200–400 Hz) Accelerometer + Gyroscope over UDP (`<5 ms`) fused with **48 kHz Top + Bottom Dual-Mic Stereo Audio** (L/R balance + Inter-Mic Time Delay).
-- **Noise Immunity & Open-Set Rejection:** EMA high-pass tilt removal, Crest Factor sharpness filter, Gyroscope pick-up & 1.5s put-down settle guard, **Double-Knock (`2×`) wrist-rest guard**, dedicated **`Noise / Ignore`** training class, and **Out-of-Distribution (OOD)** unknown-movement rejection.
-- **34-Feature Vibration + Audio Fingerprinting:** SciPy Real FFT spectrum (`0–200 Hz`), spectral centroid, decay speed, phase-invariant directional cross-correlations (`corr_xz`, `corr_yz`, `corr_gyz`), and synchronized 48 kHz acoustic bands + ITD lag.
-- **60-Second Self-Calibration ("Train This Desk"):** Place the phone on *any* table, record ~10 samples per zone/object, train `scikit-learn` (`Random Forest` or `k-NN`) in `<1 second`, and auto-save to `models/desk_profile.joblib`.
-- **Windows PC Automation (`PyAutoGUI`):** Map Left Tap, Center Double-Knock (`2×`), Right Tap, Coffee Mug, and Keys to Play/Pause, Mute, Next/Prev Track, Slide Controls, Show Desktop, or Lock PC — with a safe Arm/Disarm switch.
-- **Native Kotlin + Jetpack Compose Desk-Console App (`android-app/`):** Standalone Redmi Note 8 Pro app with Keep-Screen-On, live Hz HUD, Dual-Mic L↔R Compass, and synced zone/action display.
+- **Real-Time High-Speed Sensor Fusion:** Streams raw `SENSOR_DELAY_FASTEST` (200–400 Hz) Accelerometer + Gyroscope over UDP (`<5 ms`) fused with **48 kHz Top + Bottom Dual-Mic Stereo Audio** (L/R balance + Inter-Mic Time Delay) — runs in the **background & screen-off** via Android Foreground Service.
+- **Multi-Tap Combo Engine (`1× / 2× / 3×`):** Assign completely different Windows actions to **Single Tap**, **Double Tap**, and **Triple Tap** on the same zone with zero-lag instant commit and built-in wrist-rest immunity (`Center 1× = No Action`).
+- **30+ Windows Actions, 4 One-Click Profiles & Custom Macros:** Switch instantly between **Media & Daily**, **Presentation Deck**, **Meetings & Calls**, and **Developer & Browser**, or build custom **Keyboard Hotkeys** and **Website/URL Launchers**.
+- **Noise Immunity & Open-Set Rejection:** EMA high-pass tilt removal, Crest Factor sharpness filter, Gyroscope pick-up & 1.5s put-down settle guard, dedicated **`Noise / Ignore`** training class, and **Out-of-Distribution (OOD)** unknown-movement rejection.
+- **Multi-Desk 60-Second Self-Calibration:** Save and switch between multiple calibrated physical desks (**Home Desk**, **Office Glass**, **Cafe Table**) in `models/desks/*.joblib`, trained in `<1 second` with `scikit-learn`.
+- **Market-Ready Pro Console UI:** Tabbed dark workspace (**Live Desk**, **Actions & Combos**, **60s Calibration**, **Signal Lab**, **Phone & Setup**), live zone binding previews, floating toast notifications, and synthesized tactile audio chimes.
 
 ## Project Roadmap
 
