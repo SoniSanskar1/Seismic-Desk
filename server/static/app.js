@@ -59,9 +59,9 @@ const pageTitle = document.getElementById("pageTitle");
 const TAB_TITLES = {
   live: "Live Desk",
   actions: "Actions & Multi-Tap Combos",
-  calibrate: "60-Second Desk Calibration",
+  calibrate: "Desk Setup",
   lab: "Signal Lab (DSP & FFT)",
-  setup: "Phone & Hardware Setup",
+  setup: "Phone & Desktop Setup",
 };
 
 const pulseDot = document.getElementById("pulseDot");
@@ -81,6 +81,29 @@ const btnArmActions = document.getElementById("btnArmActions");
 const armBtnText = document.getElementById("armBtnText");
 const btnMicFusion = document.getElementById("btnMicFusion");
 const btnSoundChime = document.getElementById("btnSoundChime");
+const btnDevMode = document.getElementById("btnDevMode");
+const detectedPlatformEl = document.getElementById("detectedPlatform");
+
+// Guided Wizard DOM
+const btnStartWizard = document.getElementById("btnStartWizard");
+const wizardActiveBox = document.getElementById("wizardActiveBox");
+const wizardStepBadge = document.getElementById("wizardStepBadge");
+const wizardStepCount = document.getElementById("wizardStepCount");
+const wizardPrompt = document.getElementById("wizardPrompt");
+const wizardProgressFill = document.getElementById("wizardProgressFill");
+const btnWizardSkip = document.getElementById("btnWizardSkip");
+const btnWizardFinish = document.getElementById("btnWizardFinish");
+const btnWizardCancel = document.getElementById("btnWizardCancel");
+
+let devModeEnabled = false;
+const WIZARD_STEPS = [
+  { label: "left", target: 8, prompt: "Tap the LEFT side of your desk 8 times" },
+  { label: "center", target: 8, prompt: "Knock the CENTER of your desk 8 times" },
+  { label: "right", target: 8, prompt: "Tap the RIGHT side of your desk 8 times" },
+  { label: "noise", target: 8, prompt: "Move your mouse, type, & rest wrists (~8 bumps to ignore)" },
+];
+let wizardStepIdx = -1;
+let wizardBaseCount = 0;
 
 const metricHz = document.getElementById("metricHz");
 const kpiAccuracy = document.getElementById("kpiAccuracy");
@@ -245,6 +268,79 @@ btnSoundChime.addEventListener("click", () => {
   if (soundChimeEnabled) playChime(2);
 });
 btnSoundChime.classList.add("active");
+
+function setDevMode(enabled) {
+  devModeEnabled = enabled;
+  btnDevMode.textContent = `Lab Mode: ${enabled ? "ON" : "OFF"}`;
+  btnDevMode.classList.toggle("active", enabled);
+  document.querySelectorAll(".dev-only").forEach((el) => {
+    if (el.id === "topFeaturesBar") {
+      const hasFeats = currentMlState?.top_features?.length > 0;
+      el.classList.toggle("hidden", !enabled || !hasFeats);
+    } else {
+      el.classList.toggle("hidden", !enabled);
+    }
+  });
+  if (!enabled && document.getElementById("tab-lab").classList.contains("active")) {
+    switchTab("live");
+  }
+}
+
+btnDevMode.addEventListener("click", () => setDevMode(!devModeEnabled));
+
+// ---------------- Guided 60s Desk Setup Wizard ----------------
+async function beginWizardStep(idx) {
+  if (idx >= WIZARD_STEPS.length) {
+    await finishWizard();
+    return;
+  }
+  wizardStepIdx = idx;
+  const step = WIZARD_STEPS[idx];
+  wizardBaseCount = currentMlState?.counts?.[step.label] || 0;
+  wizardActiveBox.classList.remove("hidden");
+  btnStartWizard.classList.add("hidden");
+  updateWizardUI(0);
+  await mlPost("/api/ml/record/start", { label: step.label });
+  playChime(2);
+}
+
+function updateWizardUI(capturedInStep) {
+  if (wizardStepIdx < 0 || wizardStepIdx >= WIZARD_STEPS.length) return;
+  const step = WIZARD_STEPS[wizardStepIdx];
+  wizardStepBadge.textContent = `Step ${wizardStepIdx + 1} of ${WIZARD_STEPS.length}`;
+  wizardStepCount.textContent = `${capturedInStep} / ${step.target} recorded`;
+  wizardPrompt.textContent = step.prompt;
+  const pct = Math.min(100, (capturedInStep / step.target) * 100);
+  wizardProgressFill.style.width = `${pct.toFixed(0)}%`;
+}
+
+async function finishWizard() {
+  wizardStepIdx = -1;
+  wizardActiveBox.classList.add("hidden");
+  btnStartWizard.classList.remove("hidden");
+  await mlPost("/api/ml/record/stop");
+  const res = await mlPost("/api/ml/train", { model_type: selectModelType.value });
+  if (res.ok) {
+    const acc = Math.round((res.ml.cv_accuracy || 0) * 100);
+    playChime(3);
+    showToast("Desk Saved & Activated!", `Accuracy: ${acc}% — ready to use!`);
+    switchTab("live");
+  } else if (res.error) {
+    showToast("Need More Taps", res.error, true);
+  }
+}
+
+async function cancelWizard() {
+  wizardStepIdx = -1;
+  wizardActiveBox.classList.add("hidden");
+  btnStartWizard.classList.remove("hidden");
+  await mlPost("/api/ml/record/stop");
+}
+
+btnStartWizard.addEventListener("click", () => beginWizardStep(0));
+btnWizardSkip.addEventListener("click", () => beginWizardStep(wizardStepIdx + 1));
+btnWizardFinish.addEventListener("click", finishWizard);
+btnWizardCancel.addEventListener("click", cancelWizard);
 
 // ---------------- Canvas Sizing ----------------
 function resizeCanvasEl(el, context) {
@@ -507,9 +603,11 @@ function renderActionsState(actions) {
   if (!actions) return;
   currentActionsState = actions;
 
-  // Arm / Disarm button
+  // Arm / Disarm button + OS detection
+  const plat = actions.platform || "PC";
+  if (detectedPlatformEl) detectedPlatformEl.textContent = plat;
   btnArmActions.classList.toggle("armed", !!actions.armed);
-  armBtnText.textContent = actions.armed ? "PC Actions: ARMED (Live)" : "PC Actions: DISARMED";
+  armBtnText.textContent = actions.armed ? `${plat} Actions: ON` : `${plat} Actions: OFF`;
   kpiFired.textContent = actions.fired_count || 0;
 
   const activeProf = (actions.profiles || []).find((p) => p.id === actions.active_profile);
@@ -693,23 +791,36 @@ function renderMlState(ml) {
   calDeskTitle.textContent = deskName;
 
   if (ml.is_trained) {
-    const accStr = typeof ml.cv_accuracy === "number" ? `${Math.round(ml.cv_accuracy * 100)}%` : "—";
-    chipDeskStatus.textContent = `${deskName} • ${accStr} CV`;
-    kpiAccuracy.textContent = accStr;
-    mlStatusBadge.textContent = `Trained (${ml.model_type.toUpperCase()} • ${ml.classes.length} classes)`;
+    const pct = typeof ml.cv_accuracy === "number" ? Math.round(ml.cv_accuracy * 100) : null;
+    const rating = pct === null ? "Ready" : pct >= 90 ? "Excellent" : pct >= 78 ? "Good" : "Fair";
+    const accStr = pct !== null ? `${rating} (${pct}%)` : "Ready";
+    chipDeskStatus.textContent = `${deskName} • ${accStr}`;
+    kpiAccuracy.textContent = pct !== null ? `${pct}%` : "Ready";
+    mlStatusBadge.textContent = `Active (${ml.classes.length} zones/objects)`;
     mlStatusBadge.classList.add("badge-ok");
     mlAccBadge.classList.remove("hidden");
-    mlAccBadge.textContent = `CV Acc: ${accStr} (${ml.train_time_ms} ms)`;
-    deskHint.textContent = `Active desk: ${deskName}. Try 1×, 2×, or 3× taps on your trained zones!`;
+    mlAccBadge.textContent = `Accuracy: ${accStr}`;
+    deskHint.textContent = `Active desk: ${deskName}. Try 1×, 2×, or 3× taps on your zones!`;
   } else {
-    chipDeskStatus.textContent = `${deskName} • Not Trained`;
+    chipDeskStatus.textContent = `${deskName} • Needs Setup`;
     kpiAccuracy.textContent = "—";
-    mlStatusBadge.textContent = `Collecting Samples (${ml.total_samples} total)`;
+    mlStatusBadge.textContent = `Recorded ${ml.total_samples} taps`;
     mlStatusBadge.classList.remove("badge-ok");
     mlAccBadge.classList.add("hidden");
-    predictionPill.textContent = "Train this desk in 60s Calibration tab…";
+    predictionPill.textContent = "Open Desk Setup to record your table…";
     predictionPill.classList.remove("confident", "armed");
     probBars.classList.add("hidden");
+  }
+
+  // Advance Guided Wizard automatically when current step reaches target tap count!
+  if (wizardStepIdx >= 0 && wizardStepIdx < WIZARD_STEPS.length) {
+    const step = WIZARD_STEPS[wizardStepIdx];
+    const totalNow = ml.counts?.[step.label] || 0;
+    const inStep = Math.max(0, totalNow - wizardBaseCount);
+    updateWizardUI(inStep);
+    if (inStep >= step.target) {
+      beginWizardStep(wizardStepIdx + 1);
+    }
   }
 
   // Multi-Desk Pills
@@ -793,7 +904,7 @@ function renderMlState(ml) {
   btnTrainDesk.disabled = !ml.can_train;
   if (ml.model_type) selectModelType.value = ml.model_type;
 
-  if (ml.top_features && ml.top_features.length) {
+  if (devModeEnabled && ml.top_features && ml.top_features.length) {
     topFeaturesBar.classList.remove("hidden");
     topFeaturesPills.innerHTML = ml.top_features
       .map((tf) => `<span class="tf-pill">${tf.name} (${Math.round(tf.weight * 100)}%)</span>`)
@@ -826,17 +937,18 @@ inputCustomLabel.addEventListener("keydown", (e) => { if (e.key === "Enter") btn
 
 btnTrainDesk.addEventListener("click", async () => {
   btnTrainDesk.disabled = true;
-  btnTrainDesk.textContent = "Training…";
+  btnTrainDesk.textContent = "Saving Desk…";
   try {
     const res = await mlPost("/api/ml/train", { model_type: selectModelType.value });
     if (res.ok) {
       const acc = Math.round((res.ml.cv_accuracy || 0) * 100);
-      showToast("Desk Trained!", `${acc}% CV accuracy in ${res.ml.train_time_ms} ms`);
+      playChime(3);
+      showToast("Desk Saved & Activated!", `Accuracy: ${acc}%`);
     } else if (res.error) {
-      showToast("Training Failed", res.error, true);
+      showToast("Could Not Save Desk", res.error, true);
     }
   } finally {
-    btnTrainDesk.textContent = "Train This Desk";
+    btnTrainDesk.textContent = "Save & Activate Desk";
     if (currentMlState) btnTrainDesk.disabled = !currentMlState.can_train;
   }
 });

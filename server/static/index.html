@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Seismic Desk Pro — Smart Surface Console</title>
-  <link rel="stylesheet" href="/static/style.css?v=7.0" />
+  <link rel="stylesheet" href="/static/style.css?v=7.1" />
 </head>
 <body>
   <div class="pro-layout">
@@ -33,9 +33,9 @@
         </button>
         <button class="nav-item" data-tab="calibrate">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
-          <span>60s Calibration</span>
+          <span>Desk Setup</span>
         </button>
-        <button class="nav-item" data-tab="lab">
+        <button class="nav-item dev-only hidden" id="navLabItem" data-tab="lab">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
           <span>Signal Lab</span>
         </button>
@@ -66,8 +66,9 @@
           </div>
         </div>
 
-        <button id="btnMicFusion" class="btn btn-full btn-subtle">Enable Laptop Mic</button>
+        <button id="btnMicFusion" class="btn btn-full btn-subtle">Enable Computer Mic</button>
         <button id="btnSoundChime" class="btn btn-full btn-subtle">Sound Chime: ON</button>
+        <button id="btnDevMode" class="btn btn-full btn-subtle">Lab Mode: OFF</button>
       </div>
     </aside>
 
@@ -98,7 +99,7 @@
             <div class="kpi-val"><span id="metricHz">0</span> <small>Hz</small></div>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Active Model Accuracy</span>
+            <span class="kpi-label">Desk Accuracy</span>
             <div class="kpi-val accent-ok" id="kpiAccuracy">—</div>
           </div>
           <div class="kpi-card">
@@ -243,16 +244,43 @@
           <div class="desk-pills" id="deskProfilePills"></div>
         </div>
 
-        <!-- 60-Second Train This Desk Panel -->
+        <!-- Hands-Free Guided Setup Wizard -->
+        <div class="panel wizard-panel" id="wizardPanel">
+          <div class="panel-header compact">
+            <div>
+              <h2>Guided 60-Second Desk Setup (Recommended)</h2>
+              <p class="hint">Follow 4 quick hands-free steps — automatically advances as you tap and saves your desk at the end!</p>
+            </div>
+            <button id="btnStartWizard" class="btn btn-train">Start Guided Setup</button>
+          </div>
+
+          <div class="wizard-active hidden" id="wizardActiveBox">
+            <div class="wizard-step-head">
+              <span class="badge badge-ok" id="wizardStepBadge">Step 1 of 4</span>
+              <span class="wizard-count" id="wizardStepCount">0 / 8 taps</span>
+            </div>
+            <div class="wizard-prompt" id="wizardPrompt">Tap the LEFT side of your desk 8 times</div>
+            <div class="class-progress-track wizard-bar">
+              <div class="class-progress-fill" id="wizardProgressFill" style="width:0%"></div>
+            </div>
+            <div class="wizard-actions">
+              <button id="btnWizardSkip" class="btn btn-small">Skip Step →</button>
+              <button id="btnWizardFinish" class="btn btn-small btn-primary">Save &amp; Activate Now</button>
+              <button id="btnWizardCancel" class="btn btn-small btn-ghost">Cancel</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Desk Recording Cards -->
         <div class="panel">
           <div class="panel-header">
             <div>
-              <h2>60-Second Self-Calibration — <span id="calDeskTitle">Home Desk</span></h2>
-              <p class="hint">Record 8–10 samples per zone/object (plus <strong>Noise / Ignore</strong> for mouse, keyboard &amp; wrist bumps), then click <strong>Train This Desk</strong>.</p>
+              <h2>Manual Zone &amp; Object Recordings — <span id="calDeskTitle">Home Desk</span></h2>
+              <p class="hint">Record 8–10 taps for any zone or object (plus <strong>Noise / Ignore</strong> for mouse, keyboard &amp; wrist rests), then click <strong>Save &amp; Activate Desk</strong>.</p>
             </div>
             <div class="ml-header-badges">
-              <span class="badge" id="mlStatusBadge">Not Trained Yet</span>
-              <span class="badge badge-ok hidden" id="mlAccBadge">CV Acc: —</span>
+              <span class="badge" id="mlStatusBadge">Not Set Up Yet</span>
+              <span class="badge badge-ok hidden" id="mlAccBadge">Accuracy: —</span>
             </div>
           </div>
 
@@ -269,20 +297,20 @@
           <div class="ml-toolbar">
             <div class="custom-label-row">
               <input type="text" id="inputCustomLabel" class="text-input" placeholder="Add custom object (e.g. bottle, pen)…" maxlength="24" />
-              <button id="btnAddClass" class="btn btn-small">+ Add Class</button>
+              <button id="btnAddClass" class="btn btn-small">+ Add Object</button>
             </div>
 
             <div class="train-controls">
-              <select id="selectModelType" class="select-input" aria-label="ML Model">
+              <select id="selectModelType" class="select-input dev-only hidden" aria-label="ML Model">
                 <option value="rf">Random Forest (Recommended)</option>
                 <option value="knn">k-Nearest Neighbors (k-NN)</option>
               </select>
-              <button id="btnTrainDesk" class="btn btn-train" disabled>Train This Desk</button>
+              <button id="btnTrainDesk" class="btn btn-train" disabled>Save &amp; Activate Desk</button>
               <button id="btnResetMl" class="btn btn-ghost btn-small">Reset Desk</button>
             </div>
           </div>
 
-          <div class="top-features-bar hidden" id="topFeaturesBar">
+          <div class="top-features-bar dev-only hidden" id="topFeaturesBar">
             <span class="tf-label">Top physical clues learned for this desk:</span>
             <div class="tf-pills" id="topFeaturesPills"></div>
           </div>
@@ -427,34 +455,34 @@
           <div class="setup-cards">
             <div class="setup-card featured">
               <div class="setup-card-head">
-                <span class="badge badge-ok">RECOMMENDED • BEST ACCURACY</span>
-                <h3>Native Kotlin Desk-Console App</h3>
+                <span class="badge badge-ok">RECOMMENDED • ZERO-IP AUTO-CONNECT</span>
+                <h3>Native Android App (Redmi Note 8 Pro)</h3>
               </div>
-              <p class="hint">Unlocks <strong>200–400 Hz `SENSOR_DELAY_FASTEST`</strong> + <strong>48 kHz Top &amp; Bottom Dual-Mic Stereo</strong> + <strong>Background / Screen-Off Service</strong>!</p>
+              <p class="hint">Auto-discovers your computer on Wi-Fi, runs in the <strong>background / screen-off</strong>, and lets you record &amp; save your desk directly from the phone!</p>
               <div class="copy-row">
                 <code id="nativeIpDisplay">192.168.0.8</code>
                 <button class="btn btn-small" id="btnCopyIp">Copy IP</button>
               </div>
               <ol class="setup-steps">
-                <li>Install <code>android-app\app\build\outputs\apk\debug\app-debug.apk</code> on your Redmi Note 8 Pro.</li>
-                <li>Open <strong>Seismic Desk</strong>, enter your laptop IP above, lay the phone <strong>landscape</strong> anywhere on your desk, and tap <strong>START</strong>.</li>
-                <li>In MIUI Settings → Apps → Seismic Desk → Battery Saver → choose <strong>No restrictions</strong> for uninterrupted screen-off streaming.</li>
+                <li>Install <code>android-app\app\build\outputs\apk\debug\app-debug.apk</code> on your phone.</li>
+                <li>Open <strong>Seismic Desk</strong> — it automatically finds your computer on Wi-Fi! Lay it <strong>landscape</strong> on your desk and tap <strong>START</strong>.</li>
+                <li>On MIUI/Redmi: Settings → Apps → Seismic Desk → Battery Saver → <strong>No restrictions</strong> for uninterrupted screen-off streaming.</li>
               </ol>
             </div>
 
             <div class="setup-card">
               <div class="setup-card-head">
-                <span class="badge">ALTERNATIVE • ZERO BUILD</span>
-                <h3>HyperIMU (Play Store UDP)</h3>
+                <span class="badge">WINDOWS &amp; MACOS DESKTOP</span>
+                <h3>Background Tray App &amp; Local Server</h3>
               </div>
-              <p class="hint">Quick backup streamer (100 Hz accelerometer + gyroscope over UDP; pair with Laptop Mic Fusion).</p>
+              <p class="hint">Runs silently in your System Tray / Menu Bar (detected OS: <strong id="detectedPlatform">Windows</strong>).</p>
               <div class="copy-row">
                 <code id="udpTargetDisplay">192.168.0.8 : 5555</code>
               </div>
               <ol class="setup-steps">
-                <li>Check <code>Accelerometer</code> + <code>Gyroscope</code> in HyperIMU Sensor List.</li>
-                <li>Set Sampling Rate to <code>10 ms</code>, Protocol to <code>UDP</code>, IP &amp; Port <code>5555</code>.</li>
-                <li>Tap Play and optionally click <strong>Enable Laptop Mic</strong> in the sidebar.</li>
+                <li><strong>Windows App:</strong> Run <code>dist\SeismicDesk.exe</code> (or <code>python desktop/tray_app.py</code>) — sits in the System Tray with optional <em>Launch at Startup</em>.</li>
+                <li><strong>macOS Local Run:</strong> Run <code>./desktop/run_mac.sh</code> in Terminal and grant Accessibility permission once for shortcuts.</li>
+                <li><strong>Backup Sensor App:</strong> HyperIMU (Play Store) also works over UDP port <code>5555</code>.</li>
               </ol>
             </div>
           </div>
@@ -466,6 +494,6 @@
   <!-- Floating Toast Stack -->
   <div class="toast-stack" id="toastStack"></div>
 
-  <script src="/static/app.js?v=7.0"></script>
+  <script src="/static/app.js?v=7.1"></script>
 </body>
 </html>

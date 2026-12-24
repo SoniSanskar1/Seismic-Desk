@@ -1,20 +1,20 @@
 """
-Seismic Desk — Market-Ready Windows PC Automation Controller
-=============================================================
+Seismic Desk — Cross-Platform PC Automation Controller (Windows & macOS)
+=========================================================================
 Supports:
-  - Multi-Tap Combo Mappings per zone/object:
-      e.g. `left:1` (Single Left), `left:2` (Double Left), `left:3` (Triple Left),
-           `center:2` (Double Center Knock), `center:3` (Triple Center Knock), `mug:1`, etc.
-  - 25+ categorized built-in Windows actions (Media, Presentation, Meetings, Productivity, System)
-  - Custom User Macros (Custom Hotkey combos like `ctrl+shift+p` OR Open URLs like `https://open.spotify.com`)
-  - 4 One-Click Action Profiles (Media & Daily, Presentation, Meetings, Developer) + auto-persistence
-  - Safe-by-default ARM / DISARM switch + cooldown guard + live action history log
+  - Full Windows AND macOS shortcut execution (auto-detects OS at runtime!)
+  - Multi-Tap Combo Mappings per zone/object (`left:1`, `left:2`, `center:2`, `center:3`, etc.)
+  - 30+ built-in categorized actions (Media, Presentation, Meetings, Productivity, System)
+  - Custom User Macros (Custom Hotkeys like `ctrl+shift+p` / `cmd+shift+p` OR Open URLs)
+  - 4 One-Click Action Profiles (Media & Daily, Presentation, Meetings, Developer)
+  - Safe-by-default ARM / DISARM switch + cooldown guard + live action history
 """
 
 from collections import deque
 import ctypes
 import json
 from pathlib import Path
+import platform
 import subprocess
 import time
 from typing import Any
@@ -25,52 +25,63 @@ import pyautogui
 pyautogui.PAUSE = 0.02
 pyautogui.FAILSAFE = True
 
+OS_SYSTEM = platform.system()
+IS_MAC = OS_SYSTEM == "Darwin"
+IS_WINDOWS = OS_SYSTEM == "Windows"
+PLATFORM_NAME = "macOS" if IS_MAC else ("Windows" if IS_WINDOWS else "Linux")
+MOD_KEY = "command" if IS_MAC else "ctrl"
+MOD_SYMBOL = "⌘" if IS_MAC else "Ctrl"
 
-BUILTIN_ACTIONS: list[dict[str, str]] = [
-    {"id": "none", "category": "None", "label": "— No Action —", "desc": "Do nothing"},
-    # Media
-    {"id": "playpause", "category": "Media", "label": "Play / Pause Media", "desc": "Toggle Spotify, YouTube, or media player"},
-    {"id": "volumemute", "category": "Media", "label": "Mute / Unmute Audio", "desc": "Toggle Windows system sound"},
-    {"id": "volumeup", "category": "Media", "label": "Volume Up (+6%)", "desc": "Raise Windows system volume"},
-    {"id": "volumedown", "category": "Media", "label": "Volume Down (-6%)", "desc": "Lower Windows system volume"},
-    {"id": "prevtrack", "category": "Media", "label": "Previous Track", "desc": "Skip to previous song"},
-    {"id": "nexttrack", "category": "Media", "label": "Next Track", "desc": "Skip to next song"},
-    # Presentation
-    {"id": "slide_next", "category": "Presentation", "label": "Next Slide (Right Arrow)", "desc": "Advance PowerPoint / Slides / PDF"},
-    {"id": "slide_prev", "category": "Presentation", "label": "Previous Slide (Left Arrow)", "desc": "Go back in PowerPoint / Slides / PDF"},
-    {"id": "slide_start", "category": "Presentation", "label": "Start Slideshow (F5)", "desc": "Enter full-screen presentation mode"},
-    {"id": "slide_black", "category": "Presentation", "label": "Blackout Slide (B)", "desc": "Pause audience view on a black screen"},
-    # Meetings & Calls
-    {"id": "meet_mute", "category": "Meetings", "label": "Google Meet Mute (Ctrl+D)", "desc": "Toggle mic in Google Meet"},
-    {"id": "meet_cam", "category": "Meetings", "label": "Google Meet Camera (Ctrl+E)", "desc": "Toggle webcam in Google Meet"},
-    {"id": "teams_mute", "category": "Meetings", "label": "Teams Mute (Ctrl+Shift+M)", "desc": "Toggle mic in Microsoft Teams"},
-    {"id": "zoom_mute", "category": "Meetings", "label": "Zoom Mute (Alt+A)", "desc": "Toggle mic in Zoom"},
-    {"id": "meet_hand", "category": "Meetings", "label": "Raise Hand (Ctrl+Alt+H)", "desc": "Raise / lower hand in Meet"},
-    # Productivity & Browser
-    {"id": "tab_next", "category": "Productivity", "label": "Next Browser Tab (Ctrl+Tab)", "desc": "Switch to next tab"},
-    {"id": "tab_prev", "category": "Productivity", "label": "Prev Browser Tab (Ctrl+Shift+Tab)", "desc": "Switch to previous tab"},
-    {"id": "switch_app", "category": "Productivity", "label": "Switch Window (Alt+Tab)", "desc": "Flip between two active apps"},
-    {"id": "browser_refresh", "category": "Productivity", "label": "Refresh Page (F5)", "desc": "Reload active browser tab"},
-    {"id": "copy", "category": "Productivity", "label": "Copy (Ctrl+C)", "desc": "Copy current selection"},
-    {"id": "paste", "category": "Productivity", "label": "Paste (Ctrl+V)", "desc": "Paste from clipboard"},
-    {"id": "undo", "category": "Productivity", "label": "Undo (Ctrl+Z)", "desc": "Undo last edit"},
-    {"id": "emoji_picker", "category": "Productivity", "label": "Emoji Picker (Win+.)", "desc": "Open Windows emoji panel"},
-    # System & Apps
-    {"id": "show_desktop", "category": "System", "label": "Show Desktop (Win+D)", "desc": "Minimize / restore all windows"},
-    {"id": "task_view", "category": "System", "label": "Task View (Win+Tab)", "desc": "Overview of open windows & desktops"},
-    {"id": "screenshot", "category": "System", "label": "Snip Screenshot (Win+Shift+S)", "desc": "Open Windows Snipping Tool"},
-    {"id": "open_calc", "category": "System", "label": "Launch Calculator", "desc": "Open Windows Calculator"},
-    {"id": "open_notepad", "category": "System", "label": "Launch Notepad", "desc": "Open quick scratchpad"},
-    {"id": "lock_pc", "category": "System", "label": "Lock Windows PC", "desc": "Lock your workstation immediately"},
-]
 
+def _build_builtin_actions() -> list[dict[str, str]]:
+    """Build OS-aware action catalog with native shortcut hints for Windows or macOS."""
+    m = MOD_SYMBOL
+    return [
+        {"id": "none", "category": "None", "label": "— No Action —", "desc": "Do nothing"},
+        # Media
+        {"id": "playpause", "category": "Media", "label": "Play / Pause Media", "desc": "Toggle Spotify, YouTube, or media player"},
+        {"id": "volumemute", "category": "Media", "label": "Mute / Unmute Audio", "desc": f"Toggle {PLATFORM_NAME} system sound"},
+        {"id": "volumeup", "category": "Media", "label": "Volume Up (+6%)", "desc": f"Raise {PLATFORM_NAME} volume"},
+        {"id": "volumedown", "category": "Media", "label": "Volume Down (-6%)", "desc": f"Lower {PLATFORM_NAME} volume"},
+        {"id": "prevtrack", "category": "Media", "label": "Previous Track", "desc": "Skip to previous song"},
+        {"id": "nexttrack", "category": "Media", "label": "Next Track", "desc": "Skip to next song"},
+        # Presentation
+        {"id": "slide_next", "category": "Presentation", "label": "Next Slide (Right Arrow)", "desc": "Advance PowerPoint / Keynote / Slides"},
+        {"id": "slide_prev", "category": "Presentation", "label": "Previous Slide (Left Arrow)", "desc": "Go back in PowerPoint / Keynote / Slides"},
+        {"id": "slide_start", "category": "Presentation", "label": "Start Slideshow", "desc": "Enter full-screen presentation mode"},
+        {"id": "slide_black", "category": "Presentation", "label": "Blackout Slide (B)", "desc": "Pause audience view on a black screen"},
+        # Meetings & Calls
+        {"id": "meet_mute", "category": "Meetings", "label": f"Google Meet Mute ({m}+D)", "desc": "Toggle mic in Google Meet"},
+        {"id": "meet_cam", "category": "Meetings", "label": f"Google Meet Camera ({m}+E)", "desc": "Toggle webcam in Google Meet"},
+        {"id": "teams_mute", "category": "Meetings", "label": f"Teams Mute ({m}+Shift+M)", "desc": "Toggle mic in Microsoft Teams"},
+        {"id": "zoom_mute", "category": "Meetings", "label": "Zoom Mute (⌘+Shift+A)" if IS_MAC else "Zoom Mute (Alt+A)", "desc": "Toggle mic in Zoom"},
+        {"id": "meet_hand", "category": "Meetings", "label": f"Raise Hand ({m}+Alt+H)", "desc": "Raise / lower hand in Meet"},
+        # Productivity & Browser
+        {"id": "tab_next", "category": "Productivity", "label": "Next Browser Tab (Ctrl+Tab)", "desc": "Switch to next tab"},
+        {"id": "tab_prev", "category": "Productivity", "label": "Prev Browser Tab (Ctrl+Shift+Tab)", "desc": "Switch to previous tab"},
+        {"id": "switch_app", "category": "Productivity", "label": "Switch App (⌘+Tab)" if IS_MAC else "Switch Window (Alt+Tab)", "desc": "Flip between active apps"},
+        {"id": "browser_refresh", "category": "Productivity", "label": f"Refresh Page ({'⌘+R' if IS_MAC else 'F5'})", "desc": "Reload active browser tab"},
+        {"id": "copy", "category": "Productivity", "label": f"Copy ({m}+C)", "desc": "Copy current selection"},
+        {"id": "paste", "category": "Productivity", "label": f"Paste ({m}+V)", "desc": "Paste from clipboard"},
+        {"id": "undo", "category": "Productivity", "label": f"Undo ({m}+Z)", "desc": "Undo last edit"},
+        {"id": "emoji_picker", "category": "Productivity", "label": "Emoji Picker (⌃⌘Space)" if IS_MAC else "Emoji Picker (Win+.)", "desc": "Open system emoji picker"},
+        # System & Apps
+        {"id": "show_desktop", "category": "System", "label": "Show Desktop (Mission Control)" if IS_MAC else "Show Desktop (Win+D)", "desc": "Reveal desktop"},
+        {"id": "task_view", "category": "System", "label": "Mission Control" if IS_MAC else "Task View (Win+Tab)", "desc": "Overview of open windows"},
+        {"id": "screenshot", "category": "System", "label": "Screenshot (⌘+Shift+4)" if IS_MAC else "Snip Screenshot (Win+Shift+S)", "desc": "Capture screen region"},
+        {"id": "open_calc", "category": "System", "label": "Launch Calculator", "desc": f"Open {PLATFORM_NAME} Calculator"},
+        {"id": "open_notepad", "category": "System", "label": "Launch Notes" if IS_MAC else "Launch Notepad", "desc": "Open quick scratchpad"},
+        {"id": "lock_pc", "category": "System", "label": f"Lock {PLATFORM_NAME}", "desc": "Lock screen immediately"},
+    ]
+
+
+BUILTIN_ACTIONS: list[dict[str, str]] = _build_builtin_actions()
 BUILTIN_IDS: set[str] = {item["id"] for item in BUILTIN_ACTIONS}
 
-# Built-in Market-Ready Action Profiles (keys use "<label>:<taps>", e.g. "center:2" = Double Center Knock)
 PRESET_PROFILES: dict[str, dict[str, Any]] = {
     "media": {
         "name": "Media & Daily",
-        "desc": "Music controls, volume combos, and quick desktop lock",
+        "desc": "Music controls, volume combos, and quick screen lock",
         "mappings": {
             "left:1": "prevtrack",
             "left:2": "volumedown",
@@ -121,7 +132,7 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
     },
     "developer": {
         "name": "Developer & Browser",
-        "desc": "Fast tab switching, Alt+Tab flipping, and quick screenshots",
+        "desc": "Fast tab switching, app flipping, and quick screenshots",
         "mappings": {
             "left:1": "tab_prev",
             "left:2": "undo",
@@ -139,8 +150,12 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
-def execute_windows_action(action_id: str, custom_actions: dict[str, dict[str, Any]] | None = None) -> bool:
-    """Execute one built-in or custom Windows shortcut synchronously (called in worker thread)."""
+def _mac_osascript(script: str) -> None:
+    subprocess.Popen(["osascript", "-e", script])
+
+
+def execute_os_action(action_id: str, custom_actions: dict[str, dict[str, Any]] | None = None) -> bool:
+    """Execute one built-in or custom shortcut cross-platform (Windows & macOS)."""
     if action_id == "none":
         return False
 
@@ -157,7 +172,8 @@ def execute_windows_action(action_id: str, custom_actions: dict[str, dict[str, A
             webbrowser.open(value)
             return True
         if kind == "hotkey":
-            keys = [k.strip().lower() for k in value.split("+") if k.strip()]
+            raw_keys = [k.strip().lower() for k in value.split("+") if k.strip()]
+            keys = [("command" if k in ("cmd", "meta") else k) for k in raw_keys]
             if not keys:
                 return False
             if len(keys) == 1:
@@ -167,64 +183,107 @@ def execute_windows_action(action_id: str, custom_actions: dict[str, dict[str, A
             return True
         return False
 
+    # Media controls
     if action_id == "playpause":
-        pyautogui.press("playpause")
+        if IS_MAC:
+            _mac_osascript('tell application "System Events" to key code 16')
+        else:
+            pyautogui.press("playpause")
     elif action_id == "volumemute":
-        pyautogui.press("volumemute")
+        if IS_MAC:
+            _mac_osascript("set volume output muted (not (output muted of (get volume settings)))")
+        else:
+            pyautogui.press("volumemute")
     elif action_id == "volumeup":
-        pyautogui.press("volumeup", presses=3)
+        if IS_MAC:
+            _mac_osascript("set volume output volume ((output volume of (get volume settings)) + 7)")
+        else:
+            pyautogui.press("volumeup", presses=3)
     elif action_id == "volumedown":
-        pyautogui.press("volumedown", presses=3)
+        if IS_MAC:
+            _mac_osascript("set volume output volume ((output volume of (get volume settings)) - 7)")
+        else:
+            pyautogui.press("volumedown", presses=3)
     elif action_id == "prevtrack":
         pyautogui.press("prevtrack")
     elif action_id == "nexttrack":
         pyautogui.press("nexttrack")
+    # Presentation
     elif action_id == "slide_prev":
         pyautogui.press("left")
     elif action_id == "slide_next":
         pyautogui.press("right")
     elif action_id == "slide_start":
-        pyautogui.press("f5")
+        if IS_MAC:
+            pyautogui.hotkey("option", "command", "p")
+        else:
+            pyautogui.press("f5")
     elif action_id == "slide_black":
         pyautogui.press("b")
+    # Meetings
     elif action_id == "meet_mute":
-        pyautogui.hotkey("ctrl", "d")
+        pyautogui.hotkey(MOD_KEY, "d")
     elif action_id == "meet_cam":
-        pyautogui.hotkey("ctrl", "e")
+        pyautogui.hotkey(MOD_KEY, "e")
     elif action_id == "teams_mute":
-        pyautogui.hotkey("ctrl", "shift", "m")
+        pyautogui.hotkey(MOD_KEY, "shift", "m")
     elif action_id == "zoom_mute":
-        pyautogui.hotkey("alt", "a")
+        if IS_MAC:
+            pyautogui.hotkey("command", "shift", "a")
+        else:
+            pyautogui.hotkey("alt", "a")
     elif action_id == "meet_hand":
-        pyautogui.hotkey("ctrl", "alt", "h")
+        pyautogui.hotkey(MOD_KEY, "option" if IS_MAC else "alt", "h")
+    # Productivity
     elif action_id == "tab_next":
         pyautogui.hotkey("ctrl", "tab")
     elif action_id == "tab_prev":
         pyautogui.hotkey("ctrl", "shift", "tab")
     elif action_id == "switch_app":
-        pyautogui.hotkey("alt", "tab")
+        pyautogui.hotkey("command" if IS_MAC else "alt", "tab")
     elif action_id == "browser_refresh":
-        pyautogui.press("f5")
+        if IS_MAC:
+            pyautogui.hotkey("command", "r")
+        else:
+            pyautogui.press("f5")
     elif action_id == "copy":
-        pyautogui.hotkey("ctrl", "c")
+        pyautogui.hotkey(MOD_KEY, "c")
     elif action_id == "paste":
-        pyautogui.hotkey("ctrl", "v")
+        pyautogui.hotkey(MOD_KEY, "v")
     elif action_id == "undo":
-        pyautogui.hotkey("ctrl", "z")
+        pyautogui.hotkey(MOD_KEY, "z")
     elif action_id == "emoji_picker":
-        pyautogui.hotkey("win", ".")
+        if IS_MAC:
+            pyautogui.hotkey("ctrl", "command", "space")
+        else:
+            pyautogui.hotkey("win", ".")
+    # System & Apps
     elif action_id == "show_desktop":
-        pyautogui.hotkey("win", "d")
+        if IS_MAC:
+            pyautogui.hotkey("command", "f3")
+        else:
+            pyautogui.hotkey("win", "d")
     elif action_id == "task_view":
-        pyautogui.hotkey("win", "tab")
+        if IS_MAC:
+            pyautogui.hotkey("ctrl", "up")
+        else:
+            pyautogui.hotkey("win", "tab")
     elif action_id == "screenshot":
-        pyautogui.hotkey("win", "shift", "s")
+        if IS_MAC:
+            pyautogui.hotkey("command", "shift", "4")
+        else:
+            pyautogui.hotkey("win", "shift", "s")
     elif action_id == "open_calc":
-        subprocess.Popen(["calc.exe"])
+        subprocess.Popen(["open", "-a", "Calculator"] if IS_MAC else ["calc.exe"])
     elif action_id == "open_notepad":
-        subprocess.Popen(["notepad.exe"])
+        subprocess.Popen(["open", "-a", "Notes"] if IS_MAC else ["notepad.exe"])
     elif action_id == "lock_pc":
-        ctypes.windll.user32.LockWorkStation()
+        if IS_MAC:
+            subprocess.Popen(["pmset", "displaysleepnow"])
+        elif IS_WINDOWS:
+            ctypes.windll.user32.LockWorkStation()
+        else:
+            subprocess.Popen(["xdg-screensaver", "lock"])
     else:
         return False
     return True
@@ -309,7 +368,6 @@ class ActionController:
                                 "mappings": norm_map,
                             }
             elif isinstance(saved.get("mappings"), dict):
-                # Auto-migrate v1 flat mappings into the active "media" profile
                 for k, v in saved["mappings"].items():
                     if str(v) in self._valid_action_ids():
                         self.profiles["media"]["mappings"][normalize_combo_key(k)] = str(v)
@@ -336,10 +394,6 @@ class ActionController:
         )
 
     def max_mapped_taps(self, label: str) -> int:
-        """
-        Return the highest tap count (1, 2, or 3) that has a non-'none' action mapped
-        for `label` in the active profile. Used by ComboGestureEngine for zero-lag commits!
-        """
         clean = label.strip().lower()
         highest = 1
         for count in (3, 2):
@@ -405,7 +459,6 @@ class ActionController:
         return True
 
     def trigger_for_combo(self, label: str, tap_count: int = 1, *, dry_run: bool = False) -> dict[str, Any]:
-        """Fire the Windows action mapped to `<label>:<tap_count>` if armed & outside cooldown."""
         clean = label.strip().lower()
         count = max(1, min(3, int(tap_count)))
         combo_key = f"{clean}:{count}"
@@ -427,7 +480,7 @@ class ActionController:
                 "combo_key": combo_key,
                 "action_id": action_id,
                 "action_label": action_label,
-                "reason": "PC Actions disarmed",
+                "reason": "Actions disarmed",
             }
 
         now_ms = time.monotonic() * 1000.0
@@ -442,7 +495,7 @@ class ActionController:
 
         if not dry_run:
             try:
-                ok = execute_windows_action(action_id, self.custom_actions)
+                ok = execute_os_action(action_id, self.custom_actions)
             except Exception as exc:
                 return {
                     "fired": False,
@@ -477,11 +530,10 @@ class ActionController:
         return result
 
     def test_action(self, action_id: str) -> dict[str, Any]:
-        """Directly test a built-in or custom Windows shortcut from the dashboard."""
         if action_id not in self._valid_action_ids() or action_id == "none":
             return {"ok": False, "error": "Choose an action first"}
         try:
-            ok = execute_windows_action(action_id, self.custom_actions)
+            ok = execute_os_action(action_id, self.custom_actions)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
         res = {
@@ -506,6 +558,7 @@ class ActionController:
             for pid, p in self.profiles.items()
         ]
         return {
+            "platform": PLATFORM_NAME,
             "armed": self.armed,
             "cooldown_ms": self.cooldown_ms,
             "active_profile": self.active_profile,

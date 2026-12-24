@@ -15,8 +15,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -24,6 +26,7 @@ import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -45,6 +48,13 @@ data class ConsoleUiState(
     val lastConfidencePct: Int = 0,
     val lastActionText: String = "",
     val statusMessage: String = "Lay phone landscape on desk & tap START",
+    // Phone-side Desk Setup & Zero-IP Auto-Discovery state
+    val recordingLabel: String? = null,
+    val sampleCounts: Map<String, Int> = mapOf("left" to 0, "center" to 0, "right" to 0, "noise" to 0),
+    val canSaveDesk: Boolean = false,
+    val isDeskReady: Boolean = false,
+    val deskAccuracyPct: Int? = null,
+    val discoveredInfo: String? = null,
 )
 
 /**
@@ -239,10 +249,35 @@ class SeismicStreamer(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (!text.contains("\"impact_event\"") && !text.contains("\"gesture_event\"")) return
+                if (!text.contains("\"impact_event\"") && !text.contains("\"gesture_event\"") && !text.contains("\"status\"")) return
                 try {
                     val msg = JSONObject(text)
                     val msgType = msg.optString("type")
+
+                    if (msgType == "status") {
+                        val ml = msg.optJSONObject("ml") ?: return
+                        val recLbl = if (ml.isNull("recording_label")) null else ml.optString("recording_label")
+                        val countsObj = ml.optJSONObject("counts")
+                        val countsMap = mutableMapOf<String, Int>()
+                        if (countsObj != null) {
+                            val keys = countsObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                countsMap[k] = countsObj.optInt(k, 0)
+                            }
+                        }
+                        val accPct = if (ml.isNull("cv_accuracy")) null else (ml.optDouble("cv_accuracy", 0.0) * 100.0).toInt()
+                        _state.update {
+                            it.copy(
+                                recordingLabel = recLbl,
+                                sampleCounts = if (countsMap.isNotEmpty()) countsMap else it.sampleCounts,
+                                canSaveDesk = ml.optBoolean("can_train", false),
+                                isDeskReady = ml.optBoolean("is_trained", false),
+                                deskAccuracyPct = accPct,
+                            )
+                        }
+                        return
+                    }
 
                     if (msgType == "gesture_event") {
                         val label = msg.optString("label", "impact")
@@ -388,5 +423,65 @@ class SeismicStreamer(
                 recorder.release()
             }
         }.apply { start() }
+    }
+
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val sharedHttp = OkHttpClient.Builder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+        /** Broadcasts a discovery probe on UDP 5556 to auto-find your Windows/Mac server IP! */
+        fun discoverServer(onFound: (hostIp: String, hostName: String) -> Unit) {
+            Thread {
+                var sock: DatagramSocket? = null
+                try {
+                    sock = DatagramSocket(null).apply {
+                        reuseAddress = true
+                        broadcast = true
+                        soTimeout = 2500
+                        bind(InetSocketAddress(0))
+                    }
+                    val probe = "SEISMIC_DISCOVER".toByteArray(Charsets.UTF_8)
+                    val pkt = DatagramPacket(probe, probe.size, InetAddress.getByName("255.255.255.255"), 5556)
+                    sock.send(pkt)
+
+                    val buf = ByteArray(1024)
+                    val resp = DatagramPacket(buf, buf.size)
+                    sock.receive(resp)
+                    val body = String(resp.data, 0, resp.length, Charsets.UTF_8)
+                    val json = JSONObject(body)
+                    if (json.optString("app") == "SeismicDesk") {
+                        val ip = json.optString("host").ifBlank { resp.address.hostAddress ?: "" }
+                        val hostName = json.optString("hostname", "Computer")
+                        if (ip.isNotBlank()) onFound(ip, hostName)
+                    }
+                } catch (_: Exception) {
+                    // Timeout or offline — user can still enter IP manually
+                } finally {
+                    sock?.close()
+                }
+            }.start()
+        }
+
+        /** Phone-side Desk Setup API helper (Record / Stop / Save & Activate Desk). */
+        fun postApi(hostIp: String, path: String, jsonBody: String = "{}", onResult: ((Boolean, String) -> Unit)? = null) {
+            Thread {
+                try {
+                    val req = Request.Builder()
+                        .url("http://${hostIp.trim()}:8000$path")
+                        .post(jsonBody.toRequestBody(JSON_MEDIA))
+                        .build()
+                    sharedHttp.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string() ?: "{}"
+                        val ok = resp.isSuccessful && JSONObject(body).optBoolean("ok", true)
+                        onResult?.invoke(ok, body)
+                    }
+                } catch (e: Exception) {
+                    onResult?.invoke(false, e.message ?: "Network error")
+                }
+            }.start()
+        }
     }
 }

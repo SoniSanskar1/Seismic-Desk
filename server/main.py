@@ -30,11 +30,33 @@ from server.features import AudioRingBuffer, FEATURE_NAMES
 from server.gestures import ComboGestureEngine
 from server.ml import DeskClassifier
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
-MODELS_ROOT = Path(__file__).resolve().parent.parent / "models"
+import os
+import sys
+
+def _resolve_base_dir() -> Path:
+    """Resolve static/models paths seamlessly both in dev and inside PyInstaller .exe!"""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent.parent
+
+
+def _resolve_data_dir() -> Path:
+    """Store user desk profiles & action configs in a writable directory."""
+    if getattr(sys, "frozen", False):
+        # Windows: %APPDATA%\SeismicDesk | macOS: ~/Library/Application Support/SeismicDesk
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return Path(appdata) / "SeismicDesk"
+        return Path.home() / ".seismic_desk"
+    return Path(__file__).resolve().parent.parent / "models"
+
+
+STATIC_DIR = _resolve_base_dir() / "server" / "static"
+MODELS_ROOT = _resolve_data_dir()
 LEGACY_MODEL_PATH = MODELS_ROOT / "desk_profile.joblib"
 ACTIONS_PATH = MODELS_ROOT / "actions_config.json"
 UDP_PORT = 5555
+DISCOVERY_PORT = 5556
 
 
 def get_lan_ip() -> str:
@@ -383,32 +405,88 @@ class HyperIMUProtocol(asyncio.DatagramProtocol):
         )
 
 
+class DiscoveryProtocol(asyncio.DatagramProtocol):
+    """
+    Zero-IP Auto-Discovery listener on UDP port 5556.
+    Replies immediately to phone probes ("SEISMIC_DISCOVER") with this laptop's LAN IP & ports.
+    """
+
+    def __init__(self, http_port: int = 8000) -> None:
+        self.http_port = http_port
+        self.transport: asyncio.DatagramTransport | None = None
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def beacon_bytes(self) -> bytes:
+        return json.dumps({
+            "app": "SeismicDesk",
+            "host": get_lan_ip(),
+            "hostname": socket.gethostname(),
+            "http_port": self.http_port,
+            "udp_port": UDP_PORT,
+        }).encode("utf-8")
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        text = data.decode("utf-8", errors="ignore").strip()
+        if text.startswith("SEISMIC_DISCOVER") and self.transport is not None:
+            try:
+                self.transport.sendto(self.beacon_bytes(), addr)
+            except OSError:
+                pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Start the UDP HyperIMU listener and sensor timeout watchdog alongside FastAPI."""
+    """Start UDP sensor listener, Zero-IP discovery beacon, and timeout watchdog."""
     loop = asyncio.get_running_loop()
     udp_transport = None
+    disc_transport = None
+    disc_proto = DiscoveryProtocol(http_port=8000)
+
     try:
         udp_transport, _ = await loop.create_datagram_endpoint(
             lambda: HyperIMUProtocol(loop),
             local_addr=("0.0.0.0", UDP_PORT),
         )
-        print(f"[Seismic Desk] HyperIMU UDP listener ready on {get_lan_ip()}:{UDP_PORT}")
+        print(f"[Seismic Desk] UDP sensor listener ready on {get_lan_ip()}:{UDP_PORT}")
     except OSError as exc:
         print(f"[Seismic Desk] Warning: Could not bind UDP port {UDP_PORT}: {exc}")
 
-    async def watchdog() -> None:
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(("0.0.0.0", DISCOVERY_PORT))
+        disc_transport, _ = await loop.create_datagram_endpoint(
+            lambda: disc_proto,
+            sock=sock,
+        )
+        print(f"[Seismic Desk] Zero-IP Wi-Fi Discovery active on UDP {DISCOVERY_PORT}")
+    except OSError as exc:
+        print(f"[Seismic Desk] Warning: Discovery beacon unavailable: {exc}")
+
+    async def watchdog_and_beacon() -> None:
+        tick = 0
         while True:
             await asyncio.sleep(1.0)
             await hub.check_timeout()
+            tick += 1
+            if tick % 2 == 0 and disc_transport is not None:
+                try:
+                    disc_transport.sendto(disc_proto.beacon_bytes(), ("255.255.255.255", DISCOVERY_PORT))
+                except OSError:
+                    pass
 
-    watchdog_task = asyncio.create_task(watchdog())
+    watchdog_task = asyncio.create_task(watchdog_and_beacon())
     try:
         yield
     finally:
         watchdog_task.cancel()
         if udp_transport is not None:
             udp_transport.close()
+        if disc_transport is not None:
+            disc_transport.close()
 
 
 app = FastAPI(title="Seismic Desk Pro", version="2.0.0", lifespan=lifespan)

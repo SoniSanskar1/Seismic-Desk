@@ -928,3 +928,37 @@ body {
 .toast-title { font-size: 0.82rem; font-weight: 700; margin-bottom: 2px; }
 .toast-sub { font-size: 0.74rem; color: var(--muted); font-family: "Cascadia Code", "Consolas", monospace; }
 @keyframes toastIn { from { transform: translateY(12px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+/* ---------------- Guided Setup Wizard ---------------- */
+.wizard-panel {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: linear-gradient(145deg, rgba(52, 211, 153, 0.08), var(--panel) 55%);
+}
+.wizard-active {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 11px;
+  background: var(--panel-alt);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wizard-step-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.wizard-count {
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--accent-z);
+}
+.wizard-prompt {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.wizard-bar { height: 9px; }
+.wizard-actions { display: flex; gap: 8px; flex-wrap: wrap; }

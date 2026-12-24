@@ -44,25 +44,30 @@ Seismic Desk/
         └── DualMicAnalyzer.kt   # On-device 48 kHz FFT, Stereo L/R & ITD lag DSP
 ```
 
-## Quick Start
+## Quick Start (Windows, macOS & Android)
 
-### 1. Start the Laptop Seismic Server
-```powershell
-.\.venv\Scripts\Activate.ps1
-uvicorn server.main:app --host 0.0.0.0 --port 8000 --reload
-```
-Open your browser to **http://localhost:8000**.
+### 1. Run the Desktop App (Background System Tray / Menu Bar)
+- **Windows (Standalone `.exe` — Zero Python Required):**
+  - Build once with `.\desktop\build_windows.ps1` → double-click **`dist\SeismicDesk.exe`**.
+  - Runs silently in the **Windows System Tray** with right-click controls (*Open Dashboard*, *Enable Actions*, *Switch Profile*, and *Launch at Windows Startup*).
+- **Windows (From Source):**
+  ```powershell
+  .\.venv\Scripts\Activate.ps1
+  python desktop/tray_app.py
+  ```
+- **macOS (Local Menu Bar App + Native Mac Shortcuts):**
+  ```bash
+  chmod +x desktop/run_mac.sh
+  ./desktop/run_mac.sh
+  ```
+  *(Grant Accessibility permission once in **System Settings → Privacy & Security → Accessibility** so macOS shortcuts work.)*
 
-### 2. Install & Run the Native Kotlin App on Redmi Note 8 Pro
-- Build APK (already compiled at `android-app/app/build/outputs/apk/debug/app-debug.apk`):
-  - **Via USB Debugging:**
-    ```powershell
-    & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r "android-app\app\build\outputs\apk\debug\app-debug.apk"
-    ```
-  - **Or copy** `app-debug.apk` to your Redmi Note 8 Pro and tap to install.
-- Open **Seismic Desk** on your phone, enter your laptop's Wi-Fi IP (shown in the dashboard's **Phone Setup** panel), lay the phone **landscape** on any desk, and tap **START**!
+### 2. Install & Run the Native Android App (Zero-IP Auto-Discovery!)
+- Install `android-app\app\build\outputs\apk\debug\app-debug.apk` on your phone (via `adb install -r` or file copy).
+- Open **Seismic Desk** — it **automatically discovers** your Windows/Mac server over Wi-Fi!
+- Lay the phone **landscape** on any desk, tap **START** (runs in the background & with screen off!), then use either the **Guided 60-Second Desk Setup** on your computer OR the **SETUP DESK** tab right on your phone!
 
-### 3. Calibrate Any Desk in 60 Seconds & Arm PC Actions
-1. Record ~10 samples each for **Left Tap**, **Center Knock**, **Right Tap**, **Noise / Ignore** (mouse/keyboard/wrists), and optional objects (**Coffee Mug**, **Keys**).
-2. Click **Train This Desk** (<1 second).
-3. Pick your Windows shortcuts in **Windows PC Automation** and toggle **PC Actions: ARMED (Live)**!
+### 3. Record, Save & Control Your Computer
+1. Follow the **Guided Desk Setup** (8 taps each for Left, Center, Right, and Ignore Noise) and click **Save & Activate Desk**.
+2. Pick a profile (**Media & Daily**, **Presentation Deck**, **Meetings & Calls**, **Developer & Browser**) or customize any **1× / 2× / 3×** tap slot and custom Hotkey/URL macro.
+3. Toggle **Actions: ON** from the top bar or System Tray!

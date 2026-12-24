@@ -7,9 +7,11 @@ websockets>=13.0
 numpy>=1.26.0
 scipy>=1.13.0
 
-# 60-Second Desk Self-Calibration (Machine Learning)
+# Multi-Desk 60-Second Self-Calibration (Machine Learning)
 scikit-learn>=1.5.0
 joblib>=1.4.0
 
-# Windows PC Automation
+# Cross-Platform Desktop Automation & Background System Tray App (Windows & macOS)
 pyautogui>=0.9.54
+pystray>=0.19.5
+pillow>=10.0.0
