@@ -1,8 +1,8 @@
-' Double-click to launch Seismic Desk Pro silently in the Windows System Tray (zero console window!)
+' Double-click to launch Seismic Desk silently in the Windows System Tray (zero console window!)
 Set WshShell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 rootDir = fso.GetParentFolderName(WScript.ScriptFullName)
-exePath = rootDir & "\dist\SeismicDesk.exe"
+exePath = rootDir & "\dist\Seismic Desk.exe"
 If fso.FileExists(exePath) Then
     WshShell.Run """" & exePath & """", 0, False
 Else
