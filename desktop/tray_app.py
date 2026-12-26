@@ -1,25 +1,28 @@
 """
-Seismic Desk — Background System Tray Desktop App
-==================================================
-Runs the FastAPI + UDP + Zero-IP Discovery server silently in the background
-with a System Tray icon (Windows) / Menu Bar icon (macOS):
-  - Double-click / "Open Seismic Desk" -> opens http://localhost:8000
-  - Toggle Actions ON/OFF directly from tray
-  - Toggle Ignore Actions (Pause Desk) directly from tray
-  - Optional "Launch at Windows Startup" registry toggle (no admin required)
-  - Cleanly shuts down server & ports on Quit
-
-Run in dev:   python desktop/tray_app.py
-Build .exe:   .\desktop\build_windows.ps1
+Seismic Desk — Standalone Windows Desktop App + System Tray Companion
+======================================================================
+Runs Seismic Desk as an installed Windows background application:
+  - Runs the FastAPI + UDP + Zero-IP Discovery + ML + PC Automation engine
+    continuously in the Windows System Tray (closing the window NEVER stops it!).
+  - Opens Seismic Desk inside a clean standalone chromeless desktop app window
+    (Edge/Chrome `--app=` mode — no browser tabs or URL bar!).
+  - Single-instance aware: clicking the Start Menu or Desktop icon while already
+    running simply opens the app window instead of failing on port 8000.
+  - System Tray menu: Open Seismic Desk, Actions ON/OFF, Ignore Actions (Pause),
+    Launch at Windows Startup, and Quit Seismic Desk.
 """
 
 import argparse
 import os
 from pathlib import Path
 import platform
+import shutil
+import subprocess
 import sys
 import threading
 import time
+import traceback
+import urllib.request
 import webbrowser
 
 if sys.stdout is None:
@@ -52,7 +55,6 @@ def create_tray_icon_image(size: int = 256) -> Image.Image:
     rad = max(4, int(116 * s))
     border_w = max(1, int(8 * s))
 
-    # Matte carbon squircle
     draw.rounded_rectangle(
         [pad, pad, size - pad, size - pad],
         radius=rad,
@@ -61,14 +63,12 @@ def create_tray_icon_image(size: int = 256) -> Image.Image:
         width=border_w,
     )
 
-    # Subtle concentric seismic rings
     cx, cy = size // 2, size // 2
     ring_w = max(1, int(10 * s))
     for r_base, alpha in [(184, 42), (118, 68)]:
         r = int(r_base * s)
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(244, 241, 234, alpha), width=ring_w)
 
-    # Bold Signal Vermilion (#E04F26) seismic waveform
     raw_pts = [
         (68, 256),
         (150, 256),
@@ -85,10 +85,43 @@ def create_tray_icon_image(size: int = 256) -> Image.Image:
     for (x, y) in pts:
         draw.ellipse([x - cap_r, y - cap_r, x + cap_r, y + cap_r], fill=(224, 79, 38, 255))
 
-    # Warm alabaster focal dot
     dot_r = max(2, int(22 * s))
     draw.ellipse([cx - dot_r, cy - dot_r, cx + dot_r, cy + dot_r], fill=(244, 241, 234, 255))
     return img
+
+
+def open_app_window(url: str) -> None:
+    """
+    Open Seismic Desk in a dedicated chromeless Windows app window (Edge/Chrome `--app=` mode).
+    Closing this window NEVER stops the Seismic Desk background engine in the System Tray!
+    """
+    if IS_WINDOWS:
+        candidates = [
+            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Microsoft/Edge/Application/msedge.exe",
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe",
+            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google/Chrome/Application/chrome.exe",
+        ]
+        for exe in candidates:
+            if exe.exists():
+                try:
+                    profile_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SeismicDesk" / "AppProfile"
+                    profile_dir.mkdir(parents=True, exist_ok=True)
+                    subprocess.Popen(
+                        [
+                            str(exe),
+                            f"--app={url}",
+                            f"--user-data-dir={profile_dir}",
+                            "--window-size=1180,800",
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                        ],
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    return
+                except Exception:
+                    pass
+    webbrowser.open(url)
 
 
 def get_startup_command() -> str:
@@ -124,16 +157,50 @@ def toggle_windows_startup() -> bool:
                 return False
             winreg.SetValueEx(key, STARTUP_APP_NAME, 0, winreg.REG_SZ, get_startup_command())
             return True
-    except OSError as exc:
-        print(f"[Tray] Startup toggle failed: {exc}")
+    except OSError:
         return enabled
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Seismic Desk — Background Desktop App")
+def notify_existing_instance(port: int) -> bool:
+    """If Seismic Desk is already running in tray, reopen its desktop window and exit cleanly."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.6) as r:
+            if r.status == 200:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/desktop/show",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    urllib.request.urlopen(req, timeout=1.0)
+                except Exception:
+                    open_app_window(f"http://localhost:{port}")
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def wait_for_server(port: int, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.5) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.15)
+
+
+def run_app() -> None:
+    parser = argparse.ArgumentParser(description="Seismic Desk — Desktop App")
     parser.add_argument("--port", type=int, default=8000, help="HTTP/WebSocket server port")
-    parser.add_argument("--minimized", action="store_true", help="Start silently in tray without opening browser")
+    parser.add_argument("--minimized", action="store_true", help="Start silently in System Tray")
     args = parser.parse_args()
+
+    if notify_existing_instance(args.port):
+        return
 
     url = f"http://localhost:{args.port}"
     config = uvicorn.Config(
@@ -145,17 +212,18 @@ def main() -> None:
         access_log=False,
     )
     server = uvicorn.Server(config)
+    threading.Thread(target=server.run, daemon=True).start()
+    wait_for_server(args.port)
 
-    server_thread = threading.Thread(target=server.run, daemon=True)
-    server_thread.start()
+    hub.show_window_callback = lambda: open_app_window(url)
 
     if not args.minimized:
-        def _open_later() -> None:
-            time.sleep(1.2)
-            webbrowser.open(url)
-        threading.Thread(target=_open_later, daemon=True).start()
+        open_app_window(url)
 
     def on_open(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        open_app_window(url)
+
+    def on_open_browser(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         webbrowser.open(url)
 
     def on_toggle_arm(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
@@ -176,6 +244,7 @@ def main() -> None:
 
     menu_items = [
         pystray.MenuItem("Open Seismic Desk", on_open, default=True),
+        pystray.MenuItem("Open in Browser", on_open_browser),
         pystray.MenuItem(f"Wi-Fi IP: {get_lan_ip()}", None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(
@@ -200,13 +269,23 @@ def main() -> None:
         )
     menu_items.append(pystray.MenuItem("Quit Seismic Desk", on_quit))
 
-    icon = pystray.Icon(
+    tray_icon = pystray.Icon(
         "Seismic Desk",
         create_tray_icon_image(64),
         title=f"Seismic Desk ({get_lan_ip()})",
         menu=pystray.Menu(*menu_items),
     )
-    icon.run()
+    tray_icon.run()
+
+
+def main() -> None:
+    try:
+        run_app()
+    except Exception:
+        log_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "SeismicDesk"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "desktop.log").write_text(traceback.format_exc(), encoding="utf-8")
+        raise
 
 
 if __name__ == "__main__":

@@ -90,6 +90,8 @@ class SeismicHub:
         self.classifier = DeskClassifier(MODELS_ROOT, legacy_model_path=LEGACY_MODEL_PATH)
         self.actions = ActionController(ACTIONS_PATH)
         self.combos = ComboGestureEngine(combo_window_ms=580.0, max_taps=3)
+        # Optional callback registered by native desktop window to pop window to front
+        self.show_window_callback: Any = None
 
     @property
     def sensor_connected(self) -> bool:
@@ -512,6 +514,19 @@ async def index() -> FileResponse:
 async def phone_page() -> FileResponse:
     """Serve the lightweight mobile browser sensor streamer."""
     return FileResponse(STATIC_DIR / "phone.html")
+
+
+@app.post("/api/desktop/show")
+async def desktop_show_window() -> dict[str, Any]:
+    """Bring an already-running native desktop window to front (single-instance guard)."""
+    cb = hub.show_window_callback
+    if callable(cb):
+        try:
+            cb()
+            return {"ok": True, "shown": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    return {"ok": True, "shown": False}
 
 
 @app.get("/api/health")
