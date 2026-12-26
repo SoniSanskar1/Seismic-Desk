@@ -37,9 +37,9 @@ class DSPConfig:
     settle_ms: float = 1500.0       # Quiet lock after phone is moved/placed back down
     min_z_ratio: float = 0.30       # Allows far Left/Right side taps (which carry more X energy)
     pre_ms: float = 50.0            # History kept BEFORE trigger instant
-    post_ms: float = 200.0          # Ringing captured AFTER trigger instant (total = 250 ms)
-    min_retrigger_ms: float = 95.0  # Earliest instant a 2nd fast knock can split cleanly from knock 1
-    cooldown_ms: float = 35.0       # Tight echo guard: blocks tail bounce, catches 4-8 taps/sec cleanly!
+    post_ms: float = 165.0          # Ringing captured AFTER trigger instant (fast & crisp!)
+    min_retrigger_ms: float = 65.0  # Earliest instant a fast follow-up tap can split cleanly
+    cooldown_ms: float = 25.0       # Tight echo guard: blocks tail bounce, catches instant 3x taps!
     ema_alpha: float = 0.03         # Slow baseline tracking rate (high-pass gravity/drift filter)
     snr_multiplier: float = 4.2     # Trigger must also beat (noise_floor * snr_multiplier)
 
@@ -100,6 +100,7 @@ class ImpactDetector:
     _capture_samples: list[SamplePoint] = field(default_factory=list)
     _capture_peak_mag: float = 0.0
     _capture_delta_yaw_deg: float = 0.0
+    _valley_seen: bool = False
     _trigger_index: int = 0
     _cooldown_until_ms: float = 0.0
     _handled_until_ms: float = 0.0
@@ -121,6 +122,7 @@ class ImpactDetector:
         self._capturing = False
         self._capture_samples.clear()
         self._capture_peak_mag = 0.0
+        self._valley_seen = False
         self._cooldown_until_ms = 0.0
         self._handled_until_ms = 0.0
         self._was_handling_at_trigger = False
@@ -227,40 +229,75 @@ class ImpactDetector:
         )
 
         # 3. If currently recording an impact window, check for:
-        #    (a) Rapid multi-tap early re-trigger: once knock 1 has rung & decayed (>= 95 ms),
-        #        a brand-new sharp knock splits cleanly into knock 2 instead of merging or dropping!
-        #    (b) Normal 200 ms window completion.
+        #    (a) 411 Hz-safe Rapid Multi-Tap Early Re-Trigger:
+        #        Uses a TIME-BASED valley window (10–35 ms ago) instead of fixed sample count so
+        #        a 400+ Hz knock's 6–10 ms rising edge NEVER contaminates the quiet valley check!
+        #        When a fast 2nd/3rd tap arrives after the 1st tap settles (>= 65 ms), cleanly split
+        #        at the valley minimum so instant `tap-tap-tap` ALWAYS counts as 3/3!
+        #    (b) Normal post_ms window completion.
         if self._capturing:
             elapsed = now_ms - self._capture_start_ms
 
-            if elapsed >= self.config.min_retrigger_ms and len(self._capture_samples) >= 8:
-                tail_pts = self._capture_samples[-4:]
-                tail_mag = float(np.mean([p.mag for p in tail_pts]))
-                settled = tail_mag < max(self.effective_threshold * 0.85, self._capture_peak_mag * 0.35)
-                if settled and mag >= self.effective_threshold and mag >= tail_mag * 2.1:
-                    # Finalize Knock 1 cleanly BEFORE the new spike enters its window
-                    event = self._finalize_window(ts_ms or int(time.time() * 1000), now_ms)
-                    # Immediately start Knock 2 with short quiet pre-trigger + this new onset spike!
-                    pre_samples = list(tail_pts[-3:])
-                    self._trigger_index = len(pre_samples)
-                    self._capture_samples = pre_samples + [sample]
-                    self._capture_start_ms = now_ms
-                    self._capture_peak_mag = mag
-                    self._capture_delta_yaw_deg = delta_yaw_deg
-                    self._was_handling_at_trigger = now_ms < self._handled_until_ms
-                    self._capturing = True
-                    self._history.append(sample)
-                    return (dx, dy, dz), event
+            if elapsed >= 40.0:
+                valley_pts = [
+                    p for p in self._capture_samples
+                    if (now_ms - 35.0) <= p.t_ms <= (now_ms - 10.0)
+                ]
+                if valley_pts:
+                    valley_mag = float(np.mean([p.mag for p in valley_pts]))
+                    settle_cap = max(self.effective_threshold * 0.90, self._capture_peak_mag * 0.42)
+                    if valley_mag < settle_cap:
+                        self._valley_seen = True
+
+                    if (
+                        self._valley_seen
+                        and elapsed >= self.config.min_retrigger_ms
+                        and len(self._capture_samples) >= 8
+                        and mag >= self.effective_threshold
+                        and mag >= valley_mag * 1.65
+                    ):
+                        # Split cleanly at the quietest sample in the recent 18 ms valley
+                        # so Knock 2's rising ramp stays in Knock 2, NOT Knock 1!
+                        split_idx = len(self._capture_samples)
+                        min_val = float("inf")
+                        for idx in range(len(self._capture_samples) - 1, max(self._trigger_index + 4, 0), -1):
+                            pt = self._capture_samples[idx]
+                            if (now_ms - pt.t_ms) > 22.0:
+                                break
+                            if pt.mag <= min_val:
+                                min_val = pt.mag
+                                split_idx = idx
+
+                        carry_pre = self._capture_samples[split_idx:]
+                        self._capture_samples = self._capture_samples[:split_idx]
+                        event = self._finalize_window(ts_ms or int(time.time() * 1000), now_ms)
+
+                        # Start Knock 2 immediately with the valley pre-trigger + current spike!
+                        pre_samples = carry_pre[-12:] if carry_pre else list(valley_pts[-4:])
+                        self._trigger_index = len(pre_samples)
+                        self._capture_samples = pre_samples + [sample]
+                        self._capture_start_ms = now_ms
+                        self._capture_peak_mag = mag
+                        self._capture_delta_yaw_deg = delta_yaw_deg
+                        self._valley_seen = False
+                        self._was_handling_at_trigger = now_ms < self._handled_until_ms
+                        self._capturing = True
+                        self._history.append(sample)
+                        return (dx, dy, dz), event
 
             self._capture_samples.append(sample)
             if mag > self._capture_peak_mag:
                 self._capture_peak_mag = mag
             if elapsed >= self.config.post_ms and len(self._capture_samples) >= 8:
+                was_settled = self._valley_seen
                 event = self._finalize_window(ts_ms or int(time.time() * 1000), now_ms)
                 self._capturing = False
                 self._capture_samples = []
                 self._capture_peak_mag = 0.0
-                self._cooldown_until_ms = now_ms + self.config.cooldown_ms
+                self._valley_seen = False
+                # If the knock already settled flat during the 165 ms window, zero blind cooldown
+                # is needed — eliminates the 165–190 ms dead zone where 2nd/3rd taps used to drop!
+                self._cooldown_until_ms = now_ms if was_settled else (now_ms + self.config.cooldown_ms)
                 self._history.append(sample)
                 return (dx, dy, dz), event
             return (dx, dy, dz), None
@@ -285,6 +322,7 @@ class ImpactDetector:
             self._capture_start_ms = now_ms
             self._capture_peak_mag = mag
             self._capture_delta_yaw_deg = delta_yaw_deg
+            self._valley_seen = False
             self._was_handling_at_trigger = in_settle
             self._capturing = True
             return (dx, dy, dz), None

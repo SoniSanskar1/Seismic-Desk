@@ -1018,15 +1018,7 @@ private fun UpdateAppDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("Seismic Desk Updates", color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(
-                        "Installed v${BuildConfig.VERSION_NAME} • Verified Key ${AppUpdater.shortFingerprint()}",
-                        color = palette.muted,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
+                Text("Seismic Desk Update", color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                 Text(
                     "✕",
                     color = palette.muted,
@@ -1038,91 +1030,47 @@ private fun UpdateAppDialog(
                 )
             }
 
-            // Status / Verification Box
+            // Clean Minimal Metadata Box (Current Version, Available Version, Update Size, Release Date)
+            val rel = release
+            val sizeText = rel?.let { String.format("%.1f MB", it.apkSizeBytes / (1024.0 * 1024.0)) } ?: "—"
+            val availText = when {
+                rel == null -> "—"
+                rel.isNewer -> "v${rel.version}"
+                else -> "v${rel.version} (Up to date)"
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.surfaceAlt)
                     .border(1.dp, if (errorText != null) palette.danger else palette.border, RoundedCornerShape(10.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Text(
-                    text = errorText ?: statusText,
-                    color = when {
-                        errorText != null -> palette.danger
-                        verifiedApk != null -> palette.ok
-                        else -> palette.ink
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                val rel = release
-                if (rel != null) {
-                    val sizeMb = String.format("%.1f MB", rel.apkSizeBytes / (1024.0 * 1024.0))
-                    val digestBadge = if (rel.expectedSha256 != null) "SHA-256 + Signer Check" else "Signer Check"
-                    Text(
-                        "Release ${rel.tagName} • $sizeMb • $digestBadge",
-                        color = palette.muted,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    if (rel.notes.isNotBlank()) {
-                        Text(
-                            rel.notes.take(260),
-                            color = palette.muted,
-                            fontSize = 11.sp,
-                            maxLines = 4
-                        )
-                    }
-                }
-
-                if (downloading || checking) {
-                    LinearProgressIndicator(
-                        progress = { if (checking) 0.35f else progress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                        color = palette.accent,
-                        trackColor = palette.border
-                    )
-                }
+                UpdateMetaRow("Current Version", "v${BuildConfig.VERSION_NAME}", palette)
+                UpdateMetaRow("Available Version", availText, palette, highlight = rel?.isNewer == true)
+                UpdateMetaRow("Update Size", sizeText, palette)
+                UpdateMetaRow("Release Date", rel?.publishedDate ?: "—", palette)
             }
 
-            // Optional GitHub Token toggle (kept locally on device, never bundled in APK)
             Text(
-                text = if (showTokenField) "Hide GitHub Token" else "Optional GitHub Token (for private repos / rate limit)",
-                color = palette.muted,
-                fontSize = 10.sp,
-                modifier = Modifier.clickable { showTokenField = !showTokenField }
+                text = errorText ?: statusText,
+                color = when {
+                    errorText != null -> palette.danger
+                    verifiedApk != null -> palette.ok
+                    else -> palette.muted
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
             )
 
-            if (showTokenField) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = tokenInput,
-                        onValueChange = { tokenInput = it },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        placeholder = { Text("github_pat_… (stored locally)", fontSize = 11.sp) },
-                        modifier = Modifier.weight(1f),
-                        textStyle = LocalTextStyle.current.copy(color = palette.ink, fontSize = 12.sp)
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            onSaveToken(tokenInput.trim())
-                            runCheck(tokenInput.trim())
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Save", fontSize = 11.sp, color = palette.ink)
-                    }
-                }
+            if (downloading || checking) {
+                LinearProgressIndicator(
+                    progress = { if (checking) 0.35f else progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                    color = palette.accent,
+                    trackColor = palette.border
+                )
             }
 
             // Action Buttons
@@ -1142,7 +1090,6 @@ private fun UpdateAppDialog(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                val rel = release
                 if (rel != null) {
                     Button(
                         enabled = !checking && !downloading,
@@ -1163,7 +1110,7 @@ private fun UpdateAppDialog(
                             text = when {
                                 verifiedApk != null -> "Install Verified APK"
                                 rel.isNewer -> "Download & Update"
-                                else -> "Verify & Reinstall"
+                                else -> "Reinstall Verified"
                             },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -1173,5 +1120,23 @@ private fun UpdateAppDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun UpdateMetaRow(label: String, value: String, palette: StudioPalette, highlight: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = palette.muted, fontSize = 12.sp)
+        Text(
+            value,
+            color = if (highlight) palette.accent else palette.ink,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace
+        )
     }
 }

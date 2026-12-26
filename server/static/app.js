@@ -60,6 +60,19 @@ const hwSummary = document.getElementById("hwSummary");
 const btnTheme = document.getElementById("btnTheme");
 const themeIcon = document.getElementById("themeIcon");
 const themeLabel = document.getElementById("themeLabel");
+const btnDesktopUpdate = document.getElementById("btnDesktopUpdate");
+const updateBtnLabel = document.getElementById("updateBtnLabel");
+const updateModal = document.getElementById("updateModal");
+const btnCloseUpdateModal = document.getElementById("btnCloseUpdateModal");
+const updCurrentVer = document.getElementById("updCurrentVer");
+const updLatestVer = document.getElementById("updLatestVer");
+const updSize = document.getElementById("updSize");
+const updDate = document.getElementById("updDate");
+const updStatusText = document.getElementById("updStatusText");
+const updProgressWrap = document.getElementById("updProgressWrap");
+const updProgressFill = document.getElementById("updProgressFill");
+const btnRecheckUpdate = document.getElementById("btnRecheckUpdate");
+const btnStartDesktopUpdate = document.getElementById("btnStartDesktopUpdate");
 const btnSoundChime = document.getElementById("btnSoundChime");
 const chimeLabel = document.getElementById("chimeLabel");
 
@@ -1155,3 +1168,100 @@ function renderLoop() {
 
 connectDashboard();
 requestAnimationFrame(renderLoop);
+
+// ---------------- Desktop In-App Updater (Minimal Clean Modal) ----------------
+let updatePollTimer = null;
+let latestUpdateData = null;
+
+function renderUpdateModal(data) {
+  if (!data) return;
+  latestUpdateData = data;
+  const rel = data.release;
+  updCurrentVer.textContent = `v${data.current_version || "—"}`;
+  if (rel) {
+    updLatestVer.textContent = rel.update_available ? `v${rel.latest_version}` : `v${rel.latest_version} (Up to date)`;
+    updSize.textContent = rel.size_mb ? `${rel.size_mb} MB` : "—";
+    updDate.textContent = rel.published_date || "—";
+    btnDesktopUpdate.classList.toggle("has-update", !!rel.update_available);
+    updateBtnLabel.textContent = rel.update_available ? `v${rel.latest_version}` : "Update";
+  } else {
+    updLatestVer.textContent = "—";
+    updSize.textContent = "—";
+    updDate.textContent = "—";
+  }
+
+  updStatusText.classList.remove("err", "ok");
+  if (data.error) {
+    updStatusText.textContent = data.error;
+    updStatusText.classList.add("err");
+  } else {
+    updStatusText.textContent = data.message || "Ready";
+    if (data.state === "installing" || (rel && !rel.update_available && data.state === "ready")) {
+      updStatusText.classList.add("ok");
+    }
+  }
+
+  const busy = ["checking", "downloading", "verifying", "installing"].includes(data.state);
+  updProgressWrap.classList.toggle("hidden", !busy);
+  updProgressFill.style.width = `${Math.round((data.progress || (data.state === "checking" ? 0.25 : 0)) * 100)}%`;
+
+  btnRecheckUpdate.disabled = busy;
+  if (rel && rel.can_auto_install) {
+    btnStartDesktopUpdate.classList.remove("hidden");
+    btnStartDesktopUpdate.disabled = busy;
+    btnStartDesktopUpdate.textContent = rel.update_available ? "Download & Update" : "Reinstall Verified";
+  } else {
+    btnStartDesktopUpdate.classList.add("hidden");
+  }
+}
+
+async function checkDesktopUpdate(silent = false) {
+  if (!silent) {
+    renderUpdateModal({ ...(latestUpdateData || {}), state: "checking", message: "Checking for updates…", error: null });
+  }
+  try {
+    const res = await fetch("/api/updater/check");
+    const data = await res.json();
+    renderUpdateModal(data);
+  } catch (err) {
+    if (!silent) {
+      renderUpdateModal({ ...(latestUpdateData || {}), state: "error", error: "Could not reach GitHub Releases." });
+    }
+  }
+}
+
+btnDesktopUpdate.addEventListener("click", () => {
+  updateModal.classList.remove("hidden");
+  checkDesktopUpdate(false);
+});
+btnCloseUpdateModal.addEventListener("click", () => updateModal.classList.add("hidden"));
+updateModal.addEventListener("click", (e) => {
+  if (e.target === updateModal) updateModal.classList.add("hidden");
+});
+btnRecheckUpdate.addEventListener("click", () => checkDesktopUpdate(false));
+
+btnStartDesktopUpdate.addEventListener("click", async () => {
+  const res = await postJson("/api/updater/install", {});
+  renderUpdateModal(res);
+  if (updatePollTimer) clearInterval(updatePollTimer);
+  updatePollTimer = setInterval(async () => {
+    try {
+      const r = await fetch("/api/updater/status");
+      const st = await r.json();
+      renderUpdateModal(st);
+      if (st.state === "error" || st.state === "ready") {
+        clearInterval(updatePollTimer);
+        updatePollTimer = null;
+      }
+    } catch {
+      // Server stopped while installing the new version -> wait and reload when back!
+      clearInterval(updatePollTimer);
+      updatePollTimer = null;
+      updStatusText.textContent = "Restarting Seismic Desk with the new version…";
+      setTimeout(() => location.reload(), 4500);
+    }
+  }, 350);
+});
+
+// Silent background check shortly after launch
+setTimeout(() => checkDesktopUpdate(true), 2500);

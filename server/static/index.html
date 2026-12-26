@@ -29,6 +29,12 @@
       </div>
 
       <div class="topbar-right">
+        <!-- Windows In-App Update Button (GitHub Releases + SHA-256 Verified) -->
+        <button id="btnDesktopUpdate" class="icon-btn" title="Check for Seismic Desk updates">
+          <span>↓</span>
+          <span id="updateBtnLabel">Update</span>
+        </button>
+
         <!-- Theme Toggle (Light / Dark) -->
         <button id="btnTheme" class="icon-btn" title="Switch Light / Dark theme" aria-label="Switch theme">
           <span id="themeIcon">◐</span>
@@ -372,9 +378,36 @@
     </main>
   </div>
 
+  <!-- Clean Minimal Update Modal (Current Version, Available Version, Size, Date ONLY) -->
+  <div class="modal-backdrop hidden" id="updateModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Seismic Desk Update</h3>
+        <button id="btnCloseUpdateModal" class="btn btn-small btn-ghost" aria-label="Close">✕</button>
+      </div>
+
+      <div class="update-meta-grid">
+        <div class="update-meta-row"><span>Current Version</span><strong class="mono" id="updCurrentVer">—</strong></div>
+        <div class="update-meta-row"><span>Available Version</span><strong class="mono" id="updLatestVer">—</strong></div>
+        <div class="update-meta-row"><span>Update Size</span><strong class="mono" id="updSize">—</strong></div>
+        <div class="update-meta-row"><span>Release Date</span><strong class="mono" id="updDate">—</strong></div>
+      </div>
+
+      <div class="update-status-line" id="updStatusText">Checking for updates…</div>
+      <div class="update-progress-track hidden" id="updProgressWrap">
+        <div class="update-progress-fill" id="updProgressFill"></div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btnRecheckUpdate" class="btn btn-small btn-ghost">Check Again</button>
+        <button id="btnStartDesktopUpdate" class="btn btn-primary btn-small hidden">Download &amp; Update</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Floating Toasts -->
   <div class="toast-stack" id="toastStack"></div>
 
-  <script src="/static/app.js?v=8.1"></script>
+  <script src="/static/app.js?v=8.2"></script>
 </body>
 </html>

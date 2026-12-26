@@ -21,8 +21,8 @@ android {
         applicationId = "com.seismicdesk.console"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1.0"
+        versionCode = 4
+        versionName = "2.2.0"
 
         // Public GitHub repository + public SHA-256 fingerprint of our release signing certificate.
         // Used by AppUpdater to cryptographically verify every downloaded GitHub Release APK before install.

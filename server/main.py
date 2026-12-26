@@ -29,6 +29,7 @@ from server.dsp import ImpactDetector
 from server.features import AudioRingBuffer, FEATURE_NAMES
 from server.gestures import ComboGestureEngine
 from server.ml import DeskClassifier
+from server.updater import APP_VERSION, DesktopUpdater
 
 import os
 import sys
@@ -92,6 +93,7 @@ class SeismicHub:
         self.classifier = DeskClassifier(MODELS_ROOT, legacy_model_path=LEGACY_MODEL_PATH)
         self.actions = ActionController(ACTIONS_PATH)
         self.combos = ComboGestureEngine(combo_window_ms=580.0, max_taps=3)
+        self.updater = DesktopUpdater()
         # Optional callback registered by native desktop window to pop window to front
         self.show_window_callback: Any = None
 
@@ -583,7 +585,7 @@ async def lifespan(_app: FastAPI):
             disc_transport.close()
 
 
-app = FastAPI(title="Seismic Desk", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="Seismic Desk", version=APP_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -619,6 +621,24 @@ async def desktop_show_window() -> dict[str, Any]:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
     return {"ok": True, "shown": False}
+
+
+@app.get("/api/updater/check")
+async def updater_check() -> dict[str, Any]:
+    """Check GitHub Releases for a newer Seismic Desk desktop version (minimal metadata)."""
+    return await asyncio.to_thread(hub.updater.check_latest)
+
+
+@app.get("/api/updater/status")
+async def updater_status() -> dict[str, Any]:
+    """Return current desktop download/verification progress."""
+    return {"ok": True, **hub.updater.status()}
+
+
+@app.post("/api/updater/install")
+async def updater_install() -> dict[str, Any]:
+    """Download, SHA-256 verify, and install the latest Windows release in-place."""
+    return await asyncio.to_thread(hub.updater.start_download_and_install)
 
 
 @app.get("/api/health")

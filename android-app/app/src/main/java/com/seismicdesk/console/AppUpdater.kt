@@ -22,8 +22,7 @@ import java.util.concurrent.TimeUnit
 data class ReleaseInfo(
     val tagName: String,
     val version: String,
-    val releaseName: String,
-    val notes: String,
+    val publishedDate: String,
     val apkName: String,
     val apkUrl: String,
     val apkSizeBytes: Long,
@@ -78,8 +77,8 @@ object AppUpdater {
 
             val tagName = releaseObj.optString("tag_name", "v0.0.0")
             val version = normalizeVersion(tagName)
-            val releaseName = releaseObj.optString("name", tagName).ifBlank { tagName }
-            val notes = releaseObj.optString("body", "").trim()
+            val rawDate = releaseObj.optString("published_at", "").ifBlank { releaseObj.optString("created_at", "") }
+            val publishedDate = formatReleaseDate(rawDate)
             val assets = releaseObj.optJSONArray("assets") ?: JSONArray()
 
             var apkAsset: JSONObject? = null
@@ -119,8 +118,7 @@ object AppUpdater {
             ReleaseInfo(
                 tagName = tagName,
                 version = version,
-                releaseName = releaseName,
-                notes = notes,
+                publishedDate = publishedDate,
                 apkName = apkName,
                 apkUrl = apkUrl,
                 apkSizeBytes = apkSize,
@@ -361,6 +359,16 @@ object AppUpdater {
 
     private fun normalizeVersion(raw: String): String {
         return raw.trim().removePrefix("v").removePrefix("V")
+    }
+
+    private fun formatReleaseDate(iso: String): String {
+        if (iso.length < 10) return "—"
+        val ymd = iso.substring(0, 10).split("-")
+        if (ymd.size != 3) return iso.substring(0, 10)
+        val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        val m = ymd[1].toIntOrNull()?.minus(1)?.takeIf { it in 0..11 } ?: return iso.substring(0, 10)
+        val d = ymd[2].toIntOrNull() ?: return iso.substring(0, 10)
+        return "${months[m]} $d, ${ymd[0]}"
     }
 
     fun compareVersions(a: String, b: String): Int {
