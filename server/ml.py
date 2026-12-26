@@ -79,6 +79,7 @@ class DeskClassifier:
         self.last_trained_at: int | None = None
         self.class_centroids: dict[str, list[float]] = {}
         self.class_radii: dict[str, float] = {}
+        self.reference_yaw_deg: float | None = None
 
     @property
     def model_path(self) -> Path:
@@ -180,7 +181,9 @@ class DeskClassifier:
             self.last_trained_at = saved.get("last_trained_at")
             self.class_centroids = dict(saved.get("class_centroids", {}))
             self.class_radii = dict(saved.get("class_radii", {}))
-            print(f"[ML] Loaded desk '{self.active_desk_name}' ({len(self.classes)} classes)")
+            raw_yaw = saved.get("reference_yaw_deg")
+            self.reference_yaw_deg = float(raw_yaw) % 360.0 if isinstance(raw_yaw, (int, float)) else None
+            print(f"[ML] Loaded desk '{self.active_desk_name}' ({len(self.classes)} classes, ref_yaw={self.reference_yaw_deg})")
         except Exception as exc:
             print(f"[ML] Could not load saved desk profile: {exc}")
 
@@ -201,9 +204,17 @@ class DeskClassifier:
                 "last_trained_at": self.last_trained_at,
                 "class_centroids": self.class_centroids,
                 "class_radii": self.class_radii,
+                "reference_yaw_deg": self.reference_yaw_deg,
             },
             self.model_path,
         )
+
+    def set_reference_yaw(self, yaw_deg: float, save: bool = True) -> dict[str, Any]:
+        """Store the phone's heading (0..360°) when this desk was calibrated, preserving all taps."""
+        self.reference_yaw_deg = round(float(yaw_deg) % 360.0, 1)
+        if save:
+            self._save()
+        return self.status()
 
     def ensure_label(self, label: str) -> str:
         clean = label.strip().lower().replace(" ", "_")[:24]
@@ -303,15 +314,34 @@ class DeskClassifier:
             cv_acc = 1.0
 
         pipe.fit(X, y)
+        # Orientation-Invariant Dual-Mic Augmentation:
+        # If recorded samples contain non-zero dual-mic L/R cues (e.g., recorded in Landscape),
+        # fit the final model on [original samples + portrait-safe twins with lr_diff=0, itd=0]
+        # so the same calibration works accurately in BOTH Landscape AND Portrait (and any angle)
+        # without ever losing recordings or needing retraining!
+        lr_idx = FEATURE_NAMES.index("audio_lr_diff")
+        itd_idx = FEATURE_NAMES.index("audio_itd_samples")
+        has_dual_mic = bool(np.any(np.abs(X[:, lr_idx]) > 1e-4) or np.any(np.abs(X[:, itd_idx]) > 1e-4))
+        if has_dual_mic:
+            X_portrait = X.copy()
+            X_portrait[:, lr_idx] = 0.0
+            X_portrait[:, itd_idx] = 0.0
+            X_fit = np.vstack([X, X_portrait])
+            y_fit = np.concatenate([y, y])
+        else:
+            X_fit = X
+            y_fit = y
+
+        pipe.fit(X_fit, y_fit)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         var_step: VarianceThreshold = pipe.named_steps["var"]
         scaler: StandardScaler = pipe.named_steps["scaler"]
-        X_scaled = scaler.transform(var_step.transform(X))
+        X_scaled = scaler.transform(var_step.transform(X_fit))
         centroids: dict[str, list[float]] = {}
         radii: dict[str, float] = {}
         for lbl in pipe.classes_:
-            cls_pts = X_scaled[y == lbl]
+            cls_pts = X_scaled[y_fit == lbl]
             centroid = np.mean(cls_pts, axis=0)
             dists = np.linalg.norm(cls_pts - centroid, axis=1)
             max_d = float(np.max(dists)) if len(dists) else 4.0
@@ -417,4 +447,5 @@ class DeskClassifier:
             "train_time_ms": self.train_time_ms,
             "top_features": self.top_features,
             "last_trained_at": self.last_trained_at,
+            "reference_yaw_deg": self.reference_yaw_deg,
         }

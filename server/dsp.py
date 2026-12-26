@@ -17,6 +17,7 @@ How a 250 ms impact window is captured:
 
 from collections import deque
 from dataclasses import dataclass, field
+import math
 import time
 from typing import Any
 
@@ -98,6 +99,7 @@ class ImpactDetector:
     _capture_start_ms: float = 0.0
     _capture_samples: list[SamplePoint] = field(default_factory=list)
     _capture_peak_mag: float = 0.0
+    _capture_delta_yaw_deg: float = 0.0
     _trigger_index: int = 0
     _cooldown_until_ms: float = 0.0
     _handled_until_ms: float = 0.0
@@ -162,13 +164,15 @@ class ImpactDetector:
         gy: float,
         gz: float,
         ts_ms: int | None = None,
+        delta_yaw_deg: float = 0.0,
     ) -> tuple[tuple[float, float, float], dict[str, Any] | None]:
         """
         Process one raw 6-axis sensor packet.
 
-        Returns:
-          (dx, dy, dz)  — High-pass filtered dynamic acceleration (gravity/tilt removed)
-          impact_event  — Dict when a 250 ms capture window just finished, else None
+        When `delta_yaw_deg` (current_yaw - desk_reference_yaw) is non-zero, the dynamic
+        horizontal vibration (dx, dy) and gyroscope tilt (gx, gy) are rotated back into the
+        desk's saved reference heading AFTER body-frame gravity/tilt removal, so the phone
+        can be placed at ANY angle (Portrait, Landscape, 180°, or diagonal) without retraining!
         """
         now_ms = time.monotonic() * 1000.0
         raw_acc = np.array([ax, ay, az], dtype=np.float64)
@@ -179,16 +183,30 @@ class ImpactDetector:
             self.baseline = raw_acc.copy()
             return (0.0, 0.0, 0.0), None
 
-        # High-pass subtraction: remove slow gravity + camera-bump tilt
+        # High-pass subtraction in phone BODY frame (removes slow gravity + camera-bump tilt)
         dyn = raw_acc - self.baseline
-        dx, dy, dz = float(dyn[0]), float(dyn[1]), float(dyn[2])
-        mag = float(np.sqrt(dx * dx + dy * dy + dz * dz))
+        dx_b, dy_b, dz = float(dyn[0]), float(dyn[1]), float(dyn[2])
+        mag = float(np.sqrt(dx_b * dx_b + dy_b * dy_b + dz * dz))
 
         # 2. Warmup phase: converge baseline quickly during first ~20 resting samples
         if self.warmup_left > 0:
             self.baseline = 0.80 * self.baseline + 0.20 * raw_acc
             self.warmup_left -= 1
             return (0.0, 0.0, 0.0), None
+
+        # Rotate horizontal vibration & gyro vectors from current phone heading back into
+        # the desk's canonical reference heading (Z axis is vertical -> rotation-invariant!)
+        if abs(delta_yaw_deg) > 0.5:
+            rad = math.radians(delta_yaw_deg)
+            c = math.cos(rad)
+            s = math.sin(rad)
+            dx = dx_b * c + dy_b * s
+            dy = -dx_b * s + dy_b * c
+            gx_r = gx * c + gy * s
+            gy_r = -gx * s + gy * c
+        else:
+            dx, dy = dx_b, dy_b
+            gx_r, gy_r = gx, gy
 
         # Track phone handling (picking up, holding, tilting, or placing back down!)
         if gyro_mag >= self.config.handling_gyro:
@@ -201,8 +219,8 @@ class ImpactDetector:
             dx=dx,
             dy=dy,
             dz=dz,
-            gx=gx,
-            gy=gy,
+            gx=gx_r,
+            gy=gy_r,
             gz=gz,
             mag=mag,
             gyro_mag=gyro_mag,
@@ -228,6 +246,7 @@ class ImpactDetector:
                     self._capture_samples = pre_samples + [sample]
                     self._capture_start_ms = now_ms
                     self._capture_peak_mag = mag
+                    self._capture_delta_yaw_deg = delta_yaw_deg
                     self._was_handling_at_trigger = now_ms < self._handled_until_ms
                     self._capturing = True
                     self._history.append(sample)
@@ -265,6 +284,7 @@ class ImpactDetector:
             self._capture_samples = pre_samples + [sample]
             self._capture_start_ms = now_ms
             self._capture_peak_mag = mag
+            self._capture_delta_yaw_deg = delta_yaw_deg
             self._was_handling_at_trigger = in_settle
             self._capturing = True
             return (dx, dy, dz), None
@@ -350,6 +370,19 @@ class ImpactDetector:
             if self.audio_buffer is not None
             else None
         )
+        # Compensate dual-mic directional features (lr_diff, itd_samples) for phone yaw rotation:
+        #   - Flipped ~180° -> invert Left<->Right sign automatically!
+        #   - Rotated ~90° (Portrait vs Landscape) -> top/bottom mics point Front<->Back instead of
+        #     Left<->Right, so neutralize directional mic lag and let de-rotated IMU lead cleanly!
+        if audio_summary and audio_summary.get("audio_active") and abs(self._capture_delta_yaw_deg) > 1.0:
+            cos_d = math.cos(math.radians(self._capture_delta_yaw_deg))
+            audio_summary = dict(audio_summary)
+            if abs(cos_d) < 0.40:
+                audio_summary["audio_lr_diff"] = 0.0
+                audio_summary["audio_itd_samples"] = 0.0
+            elif cos_d < 0.0:
+                audio_summary["audio_lr_diff"] = round(-float(audio_summary.get("audio_lr_diff", 0.0)), 3)
+                audio_summary["audio_itd_samples"] = round(-float(audio_summary.get("audio_itd_samples", 0.0)), 2)
         fingerprint = extract_fingerprint(
             dx=dx,
             dy=dy,

@@ -178,183 +178,183 @@ private fun SeismicConsoleScreen(
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top Header Bar
-        Row(
+        val isPortrait = maxHeight > maxWidth
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.surface)
-                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .padding(if (isPortrait) 12.dp else 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(11.dp)
-                        .clip(CircleShape)
-                        .background(if (ui.isStreaming) palette.ok else palette.muted)
-                )
-                Column {
-                    Text("Seismic Desk", color = palette.ink, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                    Text(
-                        text = if (ui.isStreaming) "${ui.imuHz} Hz • ${ui.micMode}" else "Ready on Wi-Fi",
-                        color = palette.muted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-
-                // Mode Switcher (Live | Calibrate)
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(palette.surfaceAlt)
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    TabPill("Live", activeTab == "live", palette) { activeTab = "live" }
-                    TabPill("Calibrate", activeTab == "setup", palette) { activeTab = "setup" }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                // Unmistakable Actions ON / OFF Pill (tap to toggle directly from phone!)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (ui.actionsArmed) palette.okBg else palette.surfaceAlt)
-                        .border(1.5.dp, if (ui.actionsArmed) palette.ok else palette.border, RoundedCornerShape(999.dp))
-                        .clickable(enabled = ui.serverConnected) {
-                            SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"armed":${!ui.actionsArmed}}""")
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (ui.actionsArmed) "ACTIONS ON" else "ACTIONS OFF",
-                        color = if (ui.actionsArmed) palette.ok else palette.muted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-
-                // Update App Pill (GitHub Releases + Signature Verified)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (availableRelease != null) palette.accent.copy(alpha = 0.14f) else palette.surfaceAlt)
-                        .border(
-                            1.dp,
-                            if (availableRelease != null) palette.accent else palette.border,
-                            RoundedCornerShape(9.dp)
-                        )
-                        .clickable { showUpdateDialog = true }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (availableRelease != null) "↓ v${availableRelease!!.version}" else "↓ Update",
-                        color = if (availableRelease != null) palette.accent else palette.ink,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                // Light / Dark Theme Toggle
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(palette.surfaceAlt)
-                        .border(1.dp, palette.border, RoundedCornerShape(9.dp))
-                        .clickable { onToggleTheme() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (isDark) "☀ Light" else "☾ Dark",
-                        color = palette.ink,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Button(
-                    onClick = { toggleStreaming() },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (ui.isStreaming) palette.danger else palette.accent
-                    ),
-                    shape = RoundedCornerShape(9.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(if (ui.isStreaming) "STOP" else "START", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.sp)
-                }
-            }
-        }
-
-        // Ignore Actions Sleep Banner (tap RESUME directly or repeat your Ignore Actions combo!)
-        if (ui.actionsIgnored) {
-            Row(
+            // Adaptive Top Header Bar (1-row in Landscape, clean 2-row in Portrait)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.warnBg)
-                    .border(1.5.dp, palette.warn, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    "DESK PAUSED (Ignore Actions ON) — Repeat your Ignore Actions tap or tap Resume",
-                    color = palette.warn,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    modifier = Modifier
-                        .padding(start = 10.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(palette.warn)
-                        .clickable(enabled = ui.serverConnected) {
-                            SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"actions_ignored":false}""")
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("RESUME", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-        }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(if (ui.isStreaming) palette.ok else palette.muted)
+                        )
+                        Column {
+                            Text("Seismic Desk", color = palette.ink, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                            Text(
+                                text = if (ui.isStreaming) "${ui.imuHz} Hz • ${ui.micMode}" else "Ready on Wi-Fi",
+                                color = palette.muted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
 
-        if (activeTab == "live") {
-            LiveTabContent(
-                ui = ui,
-                hostIp = hostIp,
-                discoveredHost = discoveredHost,
-                palette = palette,
-                onHostChange = { hostIp = it },
-                onScanClick = {
-                    SeismicStreamer.discoverServer { foundIp, hostName ->
-                        hostIp = foundIp
-                        prefs.edit().putString("host_ip", foundIp).apply()
-                        discoveredHost = "$hostName ($foundIp)"
+                        if (!isPortrait) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(palette.surfaceAlt)
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                TabPill("Live", activeTab == "live", palette) { activeTab = "live" }
+                                TabPill("Calibrate", activeTab == "setup", palette) { activeTab = "setup" }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (!isPortrait) {
+                            HeaderUtilityControls(
+                                ui = ui,
+                                hostIp = hostIp,
+                                availableRelease = availableRelease,
+                                isDark = isDark,
+                                palette = palette,
+                                onOpenUpdate = { showUpdateDialog = true },
+                                onToggleTheme = onToggleTheme,
+                            )
+                        }
+                        Button(
+                            onClick = { toggleStreaming() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (ui.isStreaming) palette.danger else palette.accent
+                            ),
+                            shape = RoundedCornerShape(9.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text(if (ui.isStreaming) "STOP" else "START", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.sp)
+                        }
                     }
                 }
-            )
-        } else {
-            CalibrateTabContent(
-                ui = ui,
-                hostIp = hostIp,
-                setupBanner = setupBanner,
-                palette = palette,
-                onBanner = { setupBanner = it }
-            )
+
+                if (isPortrait) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(palette.surfaceAlt)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            TabPill("Live", activeTab == "live", palette) { activeTab = "live" }
+                            TabPill("Calibrate", activeTab == "setup", palette) { activeTab = "setup" }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            HeaderUtilityControls(
+                                ui = ui,
+                                hostIp = hostIp,
+                                availableRelease = availableRelease,
+                                isDark = isDark,
+                                palette = palette,
+                                onOpenUpdate = { showUpdateDialog = true },
+                                onToggleTheme = onToggleTheme,
+                                compact = true,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Ignore Actions Sleep Banner (tap RESUME directly or repeat your Ignore Actions combo!)
+            if (ui.actionsIgnored) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.warnBg)
+                        .border(1.5.dp, palette.warn, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "DESK PAUSED (Ignore Actions ON) — Repeat your Ignore Actions tap or tap Resume",
+                        color = palette.warn,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 10.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(palette.warn)
+                            .clickable(enabled = ui.serverConnected) {
+                                SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"actions_ignored":false}""")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("RESUME", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+
+            if (activeTab == "live") {
+                LiveTabContent(
+                    ui = ui,
+                    hostIp = hostIp,
+                    discoveredHost = discoveredHost,
+                    isPortrait = isPortrait,
+                    palette = palette,
+                    onHostChange = { hostIp = it },
+                    onScanClick = {
+                        SeismicStreamer.discoverServer { foundIp, hostName ->
+                            hostIp = foundIp
+                            prefs.edit().putString("host_ip", foundIp).apply()
+                            discoveredHost = "$hostName ($foundIp)"
+                        }
+                    }
+                )
+            } else {
+                CalibrateTabContent(
+                    ui = ui,
+                    hostIp = hostIp,
+                    setupBanner = setupBanner,
+                    isPortrait = isPortrait,
+                    palette = palette,
+                    onBanner = { setupBanner = it }
+                )
+            }
         }
     }
 
@@ -376,150 +376,314 @@ private fun SeismicConsoleScreen(
 }
 
 @Composable
+private fun HeaderUtilityControls(
+    ui: ConsoleUiState,
+    hostIp: String,
+    availableRelease: ReleaseInfo?,
+    isDark: Boolean,
+    palette: StudioPalette,
+    onOpenUpdate: () -> Unit,
+    onToggleTheme: () -> Unit,
+    compact: Boolean = false,
+) {
+    val hPad = if (compact) 8.dp else 10.dp
+    // Unmistakable Actions ON / OFF Pill
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (ui.actionsArmed) palette.okBg else palette.surfaceAlt)
+            .border(1.5.dp, if (ui.actionsArmed) palette.ok else palette.border, RoundedCornerShape(999.dp))
+            .clickable(enabled = ui.serverConnected) {
+                SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"armed":${!ui.actionsArmed}}""")
+            }
+            .padding(horizontal = hPad, vertical = 6.dp)
+    ) {
+        Text(
+            text = if (ui.actionsArmed) (if (compact) "ON" else "ACTIONS ON") else (if (compact) "OFF" else "ACTIONS OFF"),
+            color = if (ui.actionsArmed) palette.ok else palette.muted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            fontFamily = FontFamily.Monospace
+        )
+    }
+
+    // Update App Pill (GitHub Releases + Signature Verified)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (availableRelease != null) palette.accent.copy(alpha = 0.14f) else palette.surfaceAlt)
+            .border(
+                1.dp,
+                if (availableRelease != null) palette.accent else palette.border,
+                RoundedCornerShape(9.dp)
+            )
+            .clickable { onOpenUpdate() }
+            .padding(horizontal = hPad, vertical = 6.dp)
+    ) {
+        Text(
+            text = if (availableRelease != null) "↓ v${availableRelease.version}" else if (compact) "↓" else "↓ Update",
+            color = if (availableRelease != null) palette.accent else palette.ink,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+
+    // Light / Dark Theme Toggle
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(palette.surfaceAlt)
+            .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+            .clickable { onToggleTheme() }
+            .padding(horizontal = hPad, vertical = 6.dp)
+    ) {
+        Text(
+            text = if (isDark) (if (compact) "☀" else "☀ Light") else (if (compact) "☾" else "☾ Dark"),
+            color = palette.ink,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
 private fun ColumnScope.LiveTabContent(
+    ui: ConsoleUiState,
+    hostIp: String,
+    discoveredHost: String?,
+    isPortrait: Boolean,
+    palette: StudioPalette,
+    onHostChange: (String) -> Unit,
+    onScanClick: () -> Unit,
+) {
+    if (isPortrait) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            LiveSurfaceCard(ui = ui, palette = palette, modifier = Modifier.fillMaxWidth())
+            ConnectionAndAngleCard(
+                ui = ui,
+                hostIp = hostIp,
+                discoveredHost = discoveredHost,
+                palette = palette,
+                onHostChange = onHostChange,
+                onScanClick = onScanClick,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ConnectionAndAngleCard(
+                ui = ui,
+                hostIp = hostIp,
+                discoveredHost = discoveredHost,
+                palette = palette,
+                onHostChange = onHostChange,
+                onScanClick = onScanClick,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            LiveSurfaceCard(
+                ui = ui,
+                palette = palette,
+                modifier = Modifier.weight(1.35f).fillMaxHeight(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConnectionAndAngleCard(
     ui: ConsoleUiState,
     hostIp: String,
     discoveredHost: String?,
     palette: StudioPalette,
     onHostChange: (String) -> Unit,
     onScanClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Left Connection & Sensor Panel
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.surface)
-                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("COMPUTER IP", color = palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "Auto-Scan",
-                        color = palette.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable(enabled = !ui.isStreaming) { onScanClick() }
-                    )
-                }
-
-                OutlinedTextField(
-                    value = hostIp,
-                    onValueChange = { if (!ui.isStreaming) onHostChange(it) },
-                    singleLine = true,
-                    enabled = !ui.isStreaming,
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = LocalTextStyle.current.copy(
-                        color = palette.ink,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 14.sp
-                    )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("COMPUTER IP", color = palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Auto-Scan",
+                    color = palette.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable(enabled = !ui.isStreaming) { onScanClick() }
                 )
-
-                if (discoveredHost != null) {
-                    Text("Found: $discoveredHost", color = palette.ok, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                }
-                Text(ui.statusMessage, color = palette.muted, fontSize = 11.sp)
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricBox("AUDIO", "${ui.audioCentroidHz} Hz", palette.accent, palette, Modifier.weight(1f))
-                MetricBox("ITD LAG", String.format("%+.0f smp", ui.itdSamples), palette.ink, palette, Modifier.weight(1f))
+            OutlinedTextField(
+                value = hostIp,
+                onValueChange = { if (!ui.isStreaming) onHostChange(it) },
+                singleLine = true,
+                enabled = !ui.isStreaming,
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = LocalTextStyle.current.copy(
+                    color = palette.ink,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp
+                )
+            )
+
+            if (discoveredHost != null) {
+                Text("Found: $discoveredHost", color = palette.ok, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            }
+
+            // Orientation Auto-Align Strip (works in Portrait, Landscape, or ANY angle!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.surfaceAlt)
+                    .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val curDeg = ui.phoneYawDeg?.let { "${it.toInt()}°" } ?: "—"
+                val angleLabel = when {
+                    ui.phoneYawDeg == null -> "Angle: —"
+                    ui.deskRefYawDeg == null -> "Angle $curDeg • Tap Lock"
+                    kotlin.math.abs(ui.deltaYawDeg) >= 12f -> {
+                        val d = ui.deltaYawDeg.toInt()
+                        val s = if (d > 0) "+$d°" else "$d°"
+                        "Angle $curDeg • Auto $s"
+                    }
+                    else -> "Angle $curDeg • Aligned"
+                }
+                Text(
+                    text = angleLabel,
+                    color = if (ui.deskRefYawDeg != null) palette.ok else palette.muted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Lock Angle",
+                    color = palette.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable(enabled = ui.serverConnected && ui.phoneYawDeg != null) {
+                        val yawPayload = ui.phoneYawDeg?.let { """{"yaw_deg":$it}""" } ?: "{}"
+                        SeismicStreamer.postApi(hostIp, "/api/ml/orientation/lock", yawPayload)
+                    }
+                )
+            }
+
+            Text(ui.statusMessage, color = palette.muted, fontSize = 11.sp)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricBox("AUDIO", "${ui.audioCentroidHz} Hz", palette.accent, palette, Modifier.weight(1f))
+            MetricBox("ITD LAG", String.format("%+.0f smp", ui.itdSamples), palette.ink, palette, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun LiveSurfaceCard(
+    ui: ConsoleUiState,
+    palette: StudioPalette,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Dual-Mic L <-> R Balance Meter
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("LEFT MIC", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("DUAL-MIC BALANCE", color = palette.muted, fontSize = 10.sp)
+                Text("RIGHT MIC", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.surfaceAlt)
+                    .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+            ) {
+                val normPos = ((ui.lrBalance + 1f) / 2f).coerceIn(0.05f, 0.95f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(normPos)
+                        .fillMaxHeight()
+                        .background(palette.accent)
+                )
             }
         }
 
-        // Right Interactive Surface & Dual-Mic Compass
-        Column(
-            modifier = Modifier
-                .weight(1.35f)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(14.dp))
-                .background(palette.surface)
-                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Dual-Mic L <-> R Balance Meter
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("LEFT MIC", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Text("DUAL-MIC BALANCE", color = palette.muted, fontSize = 10.sp)
-                    Text("RIGHT MIC", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.surfaceAlt)
-                        .border(1.dp, palette.border, RoundedCornerShape(999.dp))
-                ) {
-                    val normPos = ((ui.lrBalance + 1f) / 2f).coerceIn(0.05f, 0.95f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(normPos)
-                            .fillMaxHeight()
-                            .background(palette.accent)
-                    )
-                }
-            }
-
-            // Live Gesture / Action Readout
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Live Gesture / Action Readout
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = ui.lastPredictionLabel,
+                color = if (ui.lastPredictionLabel.startsWith("IGNORED")) palette.warn else palette.accent,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace
+            )
+            if (ui.lastActionText.isNotEmpty()) {
+                Text(ui.lastActionText, color = palette.ok, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            } else if (ui.lastConfidencePct > 0) {
                 Text(
-                    text = ui.lastPredictionLabel,
-                    color = if (ui.lastPredictionLabel.startsWith("IGNORED")) palette.warn else palette.accent,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    "${ui.lastConfidencePct}% • ${ui.lastPredictionZone.uppercase()}",
+                    color = palette.muted,
+                    fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace
                 )
-                if (ui.lastActionText.isNotEmpty()) {
-                    Text(ui.lastActionText, color = palette.ok, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                } else if (ui.lastConfidencePct > 0) {
-                    Text(
-                        "${ui.lastConfidencePct}% • ${ui.lastPredictionZone.uppercase()}",
-                        color = palette.muted,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
             }
+        }
 
-            // 3-Zone Visual Strip
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("left", "center", "right").forEach { z ->
-                    val active = ui.lastPredictionZone == z && ui.lastConfidencePct > 0 && !ui.lastPredictionLabel.startsWith("IGNORED")
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (active) palette.accent else palette.surfaceAlt)
-                            .border(1.dp, if (active) palette.accent else palette.border, RoundedCornerShape(9.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = z.uppercase(),
-                            color = if (active) Color.White else palette.muted,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+        // 3-Zone Visual Strip
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("left", "center", "right").forEach { z ->
+                val active = ui.lastPredictionZone == z && ui.lastConfidencePct > 0 && !ui.lastPredictionLabel.startsWith("IGNORED")
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (active) palette.accent else palette.surfaceAlt)
+                        .border(1.dp, if (active) palette.accent else palette.border, RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = z.uppercase(),
+                        color = if (active) Color.White else palette.muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -531,6 +695,7 @@ private fun ColumnScope.CalibrateTabContent(
     ui: ConsoleUiState,
     hostIp: String,
     setupBanner: String?,
+    isPortrait: Boolean,
     palette: StudioPalette,
     onBanner: (String?) -> Unit,
 ) {
@@ -548,100 +713,166 @@ private fun ColumnScope.CalibrateTabContent(
             .clip(RoundedCornerShape(14.dp))
             .background(palette.surface)
             .border(1.dp, palette.border, RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.SpaceBetween
+            .padding(14.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
+        if (isPortrait) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("60-Second Desk Calibration", color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    setupBanner ?: "Tap Record on each zone, tap ~10 times, then tap Train Desk.",
+                    setupBanner ?: "Place phone at any angle, record ~10 taps per zone, then Train Desk. Your angle is saved automatically!",
                     color = palette.muted,
                     fontSize = 11.sp
                 )
-            }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""") { _, _ ->
+                                onBanner("Samples cleared.")
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Reset", color = palette.muted, fontSize = 11.sp)
+                    }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""") { _, _ ->
-                            onBanner("Samples cleared.")
-                        }
-                    },
-                    shape = RoundedCornerShape(9.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text("Reset", color = palette.muted, fontSize = 11.sp)
+                    Button(
+                        enabled = ui.canSaveDesk,
+                        onClick = {
+                            onBanner("Training desk…")
+                            SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""") { ok, _ ->
+                                onBanner(if (ok) "Desk calibrated & angle saved!" else "Need at least 3 taps in 2 zones.")
+                            }
+                        },
+                        modifier = Modifier.weight(1.4f),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.ok),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("Train Desk", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("60-Second Desk Calibration", color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        setupBanner ?: "Tap Record on each zone, tap ~10 times, then tap Train Desk. Angle is saved automatically!",
+                        color = palette.muted,
+                        fontSize = 11.sp
+                    )
                 }
 
-                Button(
-                    enabled = ui.canSaveDesk,
-                    onClick = {
-                        onBanner("Training desk…")
-                        SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""") { ok, _ ->
-                            onBanner(if (ok) "Desk calibrated & ready!" else "Need at least 3 taps in 2 zones.")
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.ok),
-                    shape = RoundedCornerShape(9.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text("Train Desk", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""") { _, _ ->
+                                onBanner("Samples cleared.")
+                            }
+                        },
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Reset", color = palette.muted, fontSize = 11.sp)
+                    }
+
+                    Button(
+                        enabled = ui.canSaveDesk,
+                        onClick = {
+                            onBanner("Training desk…")
+                            SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""") { ok, _ ->
+                                onBanner(if (ok) "Desk calibrated & angle saved!" else "Need at least 3 taps in 2 zones.")
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.ok),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("Train Desk", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
                 }
             }
         }
 
-        // 4 Clean Calibration Cards (Left, Center, Right, Ignore)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            classes.forEach { (key, title, subtitle) ->
-                val count = ui.sampleCounts[key] ?: 0
-                val isRec = ui.recordingLabel == key
-                val isReady = count >= 3
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(palette.surfaceAlt)
-                        .border(
-                            1.5.dp,
-                            when {
-                                isRec -> palette.danger
-                                isReady -> palette.ok
-                                else -> palette.border
-                            },
-                            RoundedCornerShape(11.dp)
-                        )
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(title, color = palette.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("$count/10", color = palette.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                    }
-                    Text(subtitle, color = palette.muted, fontSize = 10.sp, maxLines = 1)
-                    Button(
-                        onClick = {
-                            if (isRec) {
-                                SeismicStreamer.postApi(hostIp, "/api/ml/record/stop")
-                            } else {
-                                SeismicStreamer.postApi(hostIp, "/api/ml/record/start", """{"label":"$key"}""")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(34.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isRec) palette.danger else palette.ink
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
-                        Text(if (isRec) "STOP" else "RECORD", color = if (isRec) Color.White else palette.surface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        // 4 Clean Calibration Cards: 2x2 grid in Portrait, 4-across in Landscape
+        if (isPortrait) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                classes.chunked(2).forEach { pair ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        pair.forEach { (key, title, subtitle) ->
+                            CalibrateClassCard(key, title, subtitle, ui, hostIp, palette, Modifier.weight(1f))
+                        }
                     }
                 }
             }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                classes.forEach { (key, title, subtitle) ->
+                    CalibrateClassCard(key, title, subtitle, ui, hostIp, palette, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalibrateClassCard(
+    key: String,
+    title: String,
+    subtitle: String,
+    ui: ConsoleUiState,
+    hostIp: String,
+    palette: StudioPalette,
+    modifier: Modifier = Modifier,
+) {
+    val count = ui.sampleCounts[key] ?: 0
+    val isRec = ui.recordingLabel == key
+    val isReady = count >= 3
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(palette.surfaceAlt)
+            .border(
+                1.5.dp,
+                when {
+                    isRec -> palette.danger
+                    isReady -> palette.ok
+                    else -> palette.border
+                },
+                RoundedCornerShape(11.dp)
+            )
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(title, color = palette.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("$count/10", color = palette.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+        }
+        Text(subtitle, color = palette.muted, fontSize = 10.sp, maxLines = 1)
+        Button(
+            onClick = {
+                if (isRec) {
+                    SeismicStreamer.postApi(hostIp, "/api/ml/record/stop")
+                } else {
+                    SeismicStreamer.postApi(hostIp, "/api/ml/record/start", """{"label":"$key"}""")
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isRec) palette.danger else palette.ink
+            ),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(0.dp)
+        ) {
+            Text(if (isRec) "STOP" else "RECORD", color = if (isRec) Color.White else palette.surface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

@@ -84,6 +84,8 @@ class SeismicHub:
         self._packet_times: deque[float] = deque()
         # Remember latest gyroscope reading so batched sensors stay aligned
         self.latest_gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        # Live phone compass heading on desk (0..360°) for orientation-free Portrait/Landscape/any-angle use
+        self.latest_yaw_deg: float | None = None
         # Synchronized Audio + DSP Detector + Multi-Desk ML + Multi-Tap Combos + PC Actions
         self.audio_buffer = AudioRingBuffer()
         self.detector = ImpactDetector(audio_buffer=self.audio_buffer)
@@ -107,6 +109,15 @@ class SeismicHub:
             self._packet_times.popleft()
         return float(len(self._packet_times))
 
+    @property
+    def delta_yaw_deg(self) -> float:
+        """Signed rotation difference (current_yaw - saved_desk_yaw) in [-180°, +180°]."""
+        cur = self.latest_yaw_deg
+        ref = self.classifier.reference_yaw_deg
+        if cur is None or ref is None:
+            return 0.0
+        return round(((cur - ref + 180.0) % 360.0) - 180.0, 1)
+
     def status_payload(self) -> dict[str, Any]:
         active = self.sensor_connected
         audio_active = self.audio_buffer.is_active
@@ -118,6 +129,11 @@ class SeismicHub:
             "audio_source": self.audio_buffer.source if audio_active else None,
             "dashboards": len(self.dashboards),
             "sample_rate_hz": float(len(self._packet_times)) if active else 0.0,
+            "orientation": {
+                "current_yaw_deg": self.latest_yaw_deg if active else None,
+                "reference_yaw_deg": self.classifier.reference_yaw_deg,
+                "delta_yaw_deg": self.delta_yaw_deg if active else 0.0,
+            },
             "dsp": self.detector.stats(),
             "ml": self.classifier.status(),
             "actions": self.actions.status(),
@@ -202,10 +218,14 @@ class SeismicHub:
         gy: float,
         gz: float,
         source: str,
+        yaw_deg: float | None = None,
         sim_event: dict[str, Any] | None = None,
     ) -> None:
-        """Normalize, run Lesson 3 DSP filter, and broadcast sensor frame + impact events."""
+        """Normalize, de-rotate by desk heading, run DSP filter, and broadcast sensor frame + impact events."""
         hz = self.record_packet()
+        if yaw_deg is not None:
+            self.latest_yaw_deg = round(float(yaw_deg) % 360.0, 1)
+        delta_yaw = self.delta_yaw_deg
         (dx, dy, dz), impact_event = self.detector.process_sample(
             ax=ax,
             ay=ay,
@@ -214,6 +234,7 @@ class SeismicHub:
             gy=gy,
             gz=gz,
             ts_ms=ts_ms,
+            delta_yaw_deg=delta_yaw,
         )
         frame: dict[str, Any] = {
             "type": "sensor_frame",
@@ -228,6 +249,8 @@ class SeismicHub:
             "gy": gy,
             "gz": gz,
             "hz": hz,
+            "yaw_deg": self.latest_yaw_deg,
+            "delta_yaw_deg": delta_yaw,
             "noise_floor": round(self.detector.noise_floor, 4),
             "source": source,
         }
@@ -342,15 +365,16 @@ def _to_ms(raw_time: Any) -> int:
     return int(time.time() * 1000)
 
 
-def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float, float, float, float] | None:
+def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float, float, float, float, float | None] | None:
     """
     Parse one UDP IMU line (from our native Kotlin app or HyperIMU) into:
-        (source_tag, ts_ms, ax, ay, az, gx, gy, gz)
+        (source_tag, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg)
 
     Supported formats:
-      - Native Kotlin app:               SD,ts_ms,ax,ay,az,gx,gy,gz
+      - Native Kotlin app (v2.1+):       SD,ts_ms,ax,ay,az,gx,gy,gz,yaw_deg
+      - Native Kotlin app (v2.0):        SD,ts_ms,ax,ay,az,gx,gy,gz
       - HyperIMU CSV (3, 4, 6, 7 cols):  [ts,] ax, ay, az [, gx, gy, gz]
-      - JSON:                            {"source": "...", "ax": ..., ...}
+      - JSON:                            {"source": "...", "ax": ..., "yaw_deg": ...}
     """
     cleaned = line.strip().rstrip("#,;")
     if not cleaned:
@@ -376,7 +400,9 @@ def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float
                 gz = float(obj.get("gz", gyr.get("z", 0.0)))
             ts_ms = _to_ms(obj.get("ts") or obj.get("timestamp"))
             src = str(obj["source"]) if obj.get("source") else None
-            return src, ts_ms, ax, ay, az, gx, gy, gz
+            raw_yaw = obj.get("yaw_deg")
+            yaw_deg = float(raw_yaw) % 360.0 if isinstance(raw_yaw, (int, float)) else None
+            return src, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg
         except Exception:
             return None
 
@@ -395,8 +421,13 @@ def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float
     if len(nums) < 3:
         return None
 
-    # Detect optional leading timestamp (4 or 7 fields, or huge epoch number)
-    if len(nums) % 3 == 1 and (len(nums) in (4, 7) or nums[0] > 1e6):
+    # Native Kotlin app always sends leading epoch timestamp:
+    #   7 floats -> ts, ax, ay, az, gx, gy, gz
+    #   8 floats -> ts, ax, ay, az, gx, gy, gz, yaw_deg
+    if source_tag == "redmi-native" and len(nums) >= 7 and nums[0] > 1e6:
+        ts_ms = _to_ms(nums[0])
+        vals = nums[1:]
+    elif len(nums) % 3 == 1 and (len(nums) in (4, 7) or nums[0] > 1e6):
         ts_ms = _to_ms(nums[0])
         vals = nums[1:]
     else:
@@ -408,8 +439,9 @@ def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float
         gx, gy, gz = vals[3], vals[4], vals[5]
     else:
         gx, gy, gz = 0.0, 0.0, 0.0
+    yaw_deg = (float(vals[6]) % 360.0) if len(vals) >= 7 else None
 
-    return source_tag, ts_ms, ax, ay, az, gx, gy, gz
+    return source_tag, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg
 
 
 class HyperIMUProtocol(asyncio.DatagramProtocol):
@@ -431,14 +463,14 @@ class HyperIMUProtocol(asyncio.DatagramProtocol):
             if not parsed:
                 continue
 
-            source_tag, ts_ms, ax, ay, az, gx, gy, gz = parsed
+            source_tag, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg = parsed
             source = f"{source_tag or 'hyperimu'} ({peer_ip})"
 
             if self.logged_peer != source:
                 self.logged_peer = source
                 print(f"[UDP Sensor] Receiving live stream from {source} | sample: {line.strip()[:80]}")
 
-            self.loop.create_task(self._forward(source, ts_ms, ax, ay, az, gx, gy, gz))
+            self.loop.create_task(self._forward(source, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg))
 
     async def _forward(
         self,
@@ -450,6 +482,7 @@ class HyperIMUProtocol(asyncio.DatagramProtocol):
         gx: float,
         gy: float,
         gz: float,
+        yaw_deg: float | None = None,
     ) -> None:
         await hub.mark_push_active(source)
         hub.latest_gyro = (gx, gy, gz)
@@ -462,6 +495,7 @@ class HyperIMUProtocol(asyncio.DatagramProtocol):
             gy=gy,
             gz=gz,
             source=source,
+            yaw_deg=yaw_deg,
         )
 
 
@@ -618,11 +652,30 @@ async def ml_record_start(request: Request) -> dict[str, Any]:
     body = await request.json()
     label = str(body.get("label", "")).strip()
     try:
+        # Auto-store the phone's initial desk heading (in degrees) on first calibration recording
+        if hub.classifier.reference_yaw_deg is None and hub.latest_yaw_deg is not None:
+            hub.classifier.set_reference_yaw(hub.latest_yaw_deg, save=False)
         clean = hub.classifier.start_recording(label)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     await hub.broadcast(hub.status_payload())
     return {"ok": True, "recording_label": clean, "ml": hub.classifier.status()}
+
+
+@app.post("/api/ml/orientation/lock")
+async def ml_orientation_lock(request: Request) -> dict[str, Any]:
+    """Lock the phone's current compass angle (degrees) as this desk's saved orientation (keeps all taps!)."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    yaw = body.get("yaw_deg") if isinstance(body, dict) else None
+    target_yaw = float(yaw) if isinstance(yaw, (int, float)) else hub.latest_yaw_deg
+    if target_yaw is None:
+        return {"ok": False, "error": "Connect the Android app first so the phone angle can be read."}
+    status = hub.classifier.set_reference_yaw(target_yaw, save=True)
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "ml": status, "orientation": hub.status_payload()["orientation"]}
 
 
 @app.post("/api/ml/record/stop")
@@ -663,6 +716,8 @@ async def ml_train(request: Request) -> dict[str, Any]:
         body = {}
     model_type = str((body or {}).get("model_type", "rf")).lower()
     try:
+        if hub.classifier.reference_yaw_deg is None and hub.latest_yaw_deg is not None:
+            hub.classifier.set_reference_yaw(hub.latest_yaw_deg, save=False)
         status = hub.classifier.train(model_type=model_type)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}

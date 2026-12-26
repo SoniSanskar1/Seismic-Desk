@@ -57,6 +57,10 @@ data class ConsoleUiState(
     val discoveredInfo: String? = null,
     val actionsArmed: Boolean = false,
     val actionsIgnored: Boolean = false,
+    // Live phone desk orientation (0..360°) for Portrait / Landscape / any-angle auto-alignment
+    val phoneYawDeg: Float? = null,
+    val deskRefYawDeg: Float? = null,
+    val deltaYawDeg: Float = 0f,
 )
 
 /**
@@ -73,6 +77,9 @@ class SeismicStreamer(
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val gyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    private val rotationSensor: Sensor? =
+        sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
 
     val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
 
@@ -82,6 +89,12 @@ class SeismicStreamer(
     @Volatile private var latestGx = 0f
     @Volatile private var latestGy = 0f
     @Volatile private var latestGz = 0f
+    @Volatile private var latestYawDeg: Float? = null
+    private var smoothYawSin = 0.0
+    private var smoothYawCos = 1.0
+    private var yawInitialized = false
+    private val rotMatrix = FloatArray(9)
+    private val oriAngles = FloatArray(3)
 
     private var sensorThread: HandlerThread? = null
     private var udpExecutor = Executors.newSingleThreadExecutor()
@@ -135,6 +148,11 @@ class SeismicStreamer(
         gyroSensor?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, handler)
         }
+        yawInitialized = false
+        latestYawDeg = null
+        rotationSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, handler)
+        }
 
         // 2. Connect WebSockets for Dual-Mic audio stream + live prediction feedback
         connectDashboardSocket(hostIp.trim(), httpPort)
@@ -154,7 +172,8 @@ class SeismicStreamer(
                     break
                 }
                 val hz = packetsThisSec.getAndSet(0)
-                _state.update { it.copy(imuHz = hz) }
+                val yaw = latestYawDeg
+                _state.update { it.copy(imuHz = hz, phoneYawDeg = yaw ?: it.phoneYawDeg) }
             }
         }.apply { start() }
     }
@@ -196,6 +215,25 @@ class SeismicStreamer(
     override fun onSensorChanged(event: SensorEvent) {
         if (!running.get()) return
         when (event.sensor.type) {
+            Sensor.TYPE_ROTATION_VECTOR, Sensor.TYPE_GAME_ROTATION_VECTOR -> {
+                SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+                SensorManager.getOrientation(rotMatrix, oriAngles)
+                val rawRad = oriAngles[0].toDouble() // Azimuth clockwise from North in [-pi, pi]
+                val s = kotlin.math.sin(rawRad)
+                val c = kotlin.math.cos(rawRad)
+                if (!yawInitialized) {
+                    smoothYawSin = s
+                    smoothYawCos = c
+                    yawInitialized = true
+                } else {
+                    // Circular EMA keeps desk heading smooth & wrap-safe around 0°/360°
+                    smoothYawSin = 0.85 * smoothYawSin + 0.15 * s
+                    smoothYawCos = 0.85 * smoothYawCos + 0.15 * c
+                }
+                var deg = Math.toDegrees(kotlin.math.atan2(smoothYawSin, smoothYawCos))
+                if (deg < 0.0) deg += 360.0
+                latestYawDeg = deg.toFloat()
+            }
             Sensor.TYPE_GYROSCOPE -> {
                 latestGx = event.values[0]
                 latestGy = event.values[1]
@@ -208,16 +246,26 @@ class SeismicStreamer(
                 val gx = latestGx
                 val gy = latestGy
                 val gz = latestGz
+                val yaw = latestYawDeg
                 val ts = System.currentTimeMillis()
 
                 packetsThisSec.incrementAndGet()
 
-                // Compact native UDP line parsed directly by server/main.py ("SD,ts,ax,ay,az,gx,gy,gz")
-                val line = String.format(
-                    Locale.US,
-                    "SD,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
-                    ts, ax, ay, az, gx, gy, gz
-                )
+                // Compact native UDP line parsed directly by server/main.py:
+                //   SD,ts,ax,ay,az,gx,gy,gz[,yaw_deg]
+                val line = if (yaw != null) {
+                    String.format(
+                        Locale.US,
+                        "SD,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f\n",
+                        ts, ax, ay, az, gx, gy, gz, yaw
+                    )
+                } else {
+                    String.format(
+                        Locale.US,
+                        "SD,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                        ts, ax, ay, az, gx, gy, gz
+                    )
+                }
                 udpExecutor.execute {
                     val sock = udpSocket ?: return@execute
                     val addr = targetAddr ?: return@execute
@@ -259,6 +307,7 @@ class SeismicStreamer(
                     if (msgType == "status") {
                         val ml = msg.optJSONObject("ml")
                         val acts = msg.optJSONObject("actions")
+                        val ori = msg.optJSONObject("orientation")
                         val recLbl = if (ml == null || ml.isNull("recording_label")) null else ml.optString("recording_label")
                         val countsObj = ml?.optJSONObject("counts")
                         val countsMap = mutableMapOf<String, Int>()
@@ -270,6 +319,9 @@ class SeismicStreamer(
                             }
                         }
                         val accPct = if (ml == null || ml.isNull("cv_accuracy")) null else (ml.optDouble("cv_accuracy", 0.0) * 100.0).toInt()
+                        val refYaw = if (ori == null || ori.isNull("reference_yaw_deg")) null else ori.optDouble("reference_yaw_deg").toFloat()
+                        val curYaw = if (ori == null || ori.isNull("current_yaw_deg")) latestYawDeg else ori.optDouble("current_yaw_deg").toFloat()
+                        val deltaYaw = ori?.optDouble("delta_yaw_deg", 0.0)?.toFloat() ?: 0f
                         _state.update {
                             it.copy(
                                 recordingLabel = recLbl,
@@ -279,6 +331,9 @@ class SeismicStreamer(
                                 deskAccuracyPct = accPct ?: it.deskAccuracyPct,
                                 actionsArmed = acts?.optBoolean("armed", it.actionsArmed) ?: it.actionsArmed,
                                 actionsIgnored = acts?.optBoolean("actions_ignored", it.actionsIgnored) ?: it.actionsIgnored,
+                                phoneYawDeg = curYaw ?: it.phoneYawDeg,
+                                deskRefYawDeg = refYaw,
+                                deltaYawDeg = deltaYaw,
                             )
                         }
                         return

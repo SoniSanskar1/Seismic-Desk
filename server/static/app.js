@@ -79,6 +79,8 @@ const audioDot = document.getElementById("audioDot");
 const audioStatusText = document.getElementById("audioStatusText");
 const chipHz = document.getElementById("chipHz");
 const chipDeskStatus = document.getElementById("chipDeskStatus");
+const chipAngle = document.getElementById("chipAngle");
+const btnLockAngle = document.getElementById("btnLockAngle");
 const lanIpChip = document.getElementById("lanIpChip");
 const btnMicFusion = document.getElementById("btnMicFusion");
 const btnQuickTare = document.getElementById("btnQuickTare");
@@ -304,6 +306,31 @@ async function triggerTare() {
 }
 btnTare.addEventListener("click", triggerTare);
 btnQuickTare.addEventListener("click", triggerTare);
+
+btnLockAngle.addEventListener("click", async () => {
+  const res = await postJson("/api/ml/orientation/lock", {});
+  if (res.ok && res.orientation) {
+    renderOrientation(res.orientation);
+    showToast("Desk Angle Locked", `Saved ${Math.round(res.orientation.reference_yaw_deg)}° — phone now works at any angle!`, "ok");
+  } else {
+    showToast("Angle Unavailable", res.error || "Connect your Android phone first.", "warn");
+  }
+});
+
+function renderOrientation(ori) {
+  if (!ori || ori.current_yaw_deg === null || ori.current_yaw_deg === undefined) {
+    chipAngle.textContent = ori?.reference_yaw_deg != null ? `Ref: ${Math.round(ori.reference_yaw_deg)}°` : "Angle: —";
+    return;
+  }
+  const cur = Math.round(ori.current_yaw_deg);
+  if (ori.reference_yaw_deg === null || ori.reference_yaw_deg === undefined) {
+    chipAngle.textContent = `${cur}° (Unlocked)`;
+  } else {
+    const d = Math.round(ori.delta_yaw_deg || 0);
+    const sign = d > 0 ? `+${d}°` : `${d}°`;
+    chipAngle.textContent = Math.abs(d) >= 12 ? `${cur}° (Auto ${sign})` : `${cur}° (Aligned)`;
+  }
+}
 
 // ---------------- Optional Laptop Mic Fusion ----------------
 let micStream = null, audioCtx = null, audioWs = null, audioTimer = null;
@@ -1004,6 +1031,14 @@ function pushSample(frame) {
   metricGyro.textContent = gyroMag.toFixed(3);
   if (typeof frame.noise_floor === "number") metricNoiseFloor.textContent = frame.noise_floor.toFixed(3);
 
+  if (typeof frame.yaw_deg === "number") {
+    renderOrientation({
+      current_yaw_deg: frame.yaw_deg,
+      reference_yaw_deg: currentMlState?.reference_yaw_deg ?? null,
+      delta_yaw_deg: frame.delta_yaw_deg ?? 0,
+    });
+  }
+
   const pct = Math.min(100, (mag / 8) * 100);
   energyFill.style.width = `${pct.toFixed(1)}%`;
   energyReadout.textContent = `${mag.toFixed(2)} m/s²`;
@@ -1037,6 +1072,7 @@ function updateStatus(msg) {
   }
   renderMlState(msg.ml);
   renderActionsState(msg.actions);
+  if (msg.orientation) renderOrientation(msg.orientation);
 }
 
 function connectDashboard() {

@@ -74,6 +74,8 @@
       </div>
       <div class="status-group">
         <span class="status-chip mono" id="chipDeskStatus">Home Desk • Not Calibrated</span>
+        <span class="status-chip mono" id="chipAngle" title="Phone angle on desk vs saved training angle">Angle: —</span>
+        <button id="btnLockAngle" class="btn btn-small btn-ghost" title="Save current phone angle for this desk without clearing recorded taps">Lock Angle</button>
         <span class="status-chip mono" id="lanIpChip">IP: …</span>
         <button id="btnMicFusion" class="btn btn-small btn-ghost">Laptop Mic</button>
         <button id="btnQuickTare" class="btn btn-small btn-ghost">Zero Flat</button>
@@ -373,6 +375,6 @@
   <!-- Floating Toasts -->
   <div class="toast-stack" id="toastStack"></div>
 
-  <script src="/static/app.js?v=8.0"></script>
+  <script src="/static/app.js?v=8.1"></script>
 </body>
 </html>
