@@ -248,6 +248,39 @@ class SeismicHub:
                 elif self.classifier.is_trained:
                     pred = self.classifier.predict(vec)
                     if pred is not None:
+                        # Combo-Locked Follow-Up Matching:
+                        # Tap #1 ALWAYS requires full strict ML confidence + OOD/Ignore filtering.
+                        # Once a combo is actively collecting (Tap #1 succeeded < ~600 ms ago),
+                        # rapid follow-up taps (#2 / #3) can have residual desk ringing or slight
+                        # finger offset. If the valid sharp DSP tap is NOT classified as ignore/noise
+                        # and plausibly matches the pending zone (prob >= 0.28), lock it cleanly onto
+                        # the active combo so fast 2x/3x taps never drop to 1x or 2x!
+                        pending_lbl = self.combos.pending_label
+                        if pending_lbl is not None:
+                            raw_lbl = str(pred.get("raw_label", "")).strip().lower()
+                            raw_conf = float(pred.get("confidence", 0.0))
+                            probs = pred.get("probabilities") or {}
+                            pending_prob = float(probs.get(pending_lbl, 0.0))
+                            is_strong_ignore = (
+                                any(tok in raw_lbl for tok in ("ignore", "noise", "typing", "mouse"))
+                                and raw_conf >= 0.55
+                            )
+                            if (not is_strong_ignore) and (
+                                (raw_lbl == pending_lbl and raw_conf >= 0.30)
+                                or (pending_prob >= 0.28 and (not pred.get("accepted_hit") or pred.get("label") != pending_lbl))
+                            ):
+                                pred = {
+                                    **pred,
+                                    "label": pending_lbl,
+                                    "zone": pending_lbl if pending_lbl in ("left", "center", "right") else pred.get("zone", "center"),
+                                    "confidence": max(raw_conf, pending_prob),
+                                    "confident": True,
+                                    "ignored": False,
+                                    "ood_rejected": False,
+                                    "accepted_hit": True,
+                                    "combo_locked": True,
+                                }
+
                         impact_event["prediction"] = pred
                         if pred.get("accepted_hit"):
                             lbl = str(pred["label"]).strip().lower()

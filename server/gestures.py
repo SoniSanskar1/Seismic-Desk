@@ -49,6 +49,10 @@ class ComboGestureEngine:
         self.combo_window_ms = float(max(280.0, min(1400.0, window_ms)))
         return self.combo_window_ms
 
+    @property
+    def pending_label(self) -> str | None:
+        return self._pending_label if self._pending_count > 0 else None
+
     def cancel_pending(self) -> None:
         if self._timer_task is not None and not self._timer_task.done():
             self._timer_task.cancel()

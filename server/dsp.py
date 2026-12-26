@@ -37,7 +37,8 @@ class DSPConfig:
     min_z_ratio: float = 0.30       # Allows far Left/Right side taps (which carry more X energy)
     pre_ms: float = 50.0            # History kept BEFORE trigger instant
     post_ms: float = 200.0          # Ringing captured AFTER trigger instant (total = 250 ms)
-    cooldown_ms: float = 80.0       # Short post-window guard: blocks echoes, allows fast 2x knocks!
+    min_retrigger_ms: float = 95.0  # Earliest instant a 2nd fast knock can split cleanly from knock 1
+    cooldown_ms: float = 35.0       # Tight echo guard: blocks tail bounce, catches 4-8 taps/sec cleanly!
     ema_alpha: float = 0.03         # Slow baseline tracking rate (high-pass gravity/drift filter)
     snr_multiplier: float = 4.2     # Trigger must also beat (noise_floor * snr_multiplier)
 
@@ -96,6 +97,7 @@ class ImpactDetector:
     _capturing: bool = False
     _capture_start_ms: float = 0.0
     _capture_samples: list[SamplePoint] = field(default_factory=list)
+    _capture_peak_mag: float = 0.0
     _trigger_index: int = 0
     _cooldown_until_ms: float = 0.0
     _handled_until_ms: float = 0.0
@@ -116,6 +118,7 @@ class ImpactDetector:
         self._recent_soft_hits.clear()
         self._capturing = False
         self._capture_samples.clear()
+        self._capture_peak_mag = 0.0
         self._cooldown_until_ms = 0.0
         self._handled_until_ms = 0.0
         self._was_handling_at_trigger = False
@@ -131,7 +134,7 @@ class ImpactDetector:
         if "min_z_ratio" in updates:
             self.config.min_z_ratio = float(np.clip(float(updates["min_z_ratio"]), 0.0, 4.0))
         if "cooldown_ms" in updates:
-            self.config.cooldown_ms = float(np.clip(float(updates["cooldown_ms"]), 100.0, 1000.0))
+            self.config.cooldown_ms = float(np.clip(float(updates["cooldown_ms"]), 20.0, 1000.0))
         return self.config.to_dict()
 
     def stats(self) -> dict[str, Any]:
@@ -205,14 +208,39 @@ class ImpactDetector:
             gyro_mag=gyro_mag,
         )
 
-        # 3. If currently recording a 250 ms impact window, append and check completion
+        # 3. If currently recording an impact window, check for:
+        #    (a) Rapid multi-tap early re-trigger: once knock 1 has rung & decayed (>= 95 ms),
+        #        a brand-new sharp knock splits cleanly into knock 2 instead of merging or dropping!
+        #    (b) Normal 200 ms window completion.
         if self._capturing:
-            self._capture_samples.append(sample)
             elapsed = now_ms - self._capture_start_ms
+
+            if elapsed >= self.config.min_retrigger_ms and len(self._capture_samples) >= 8:
+                tail_pts = self._capture_samples[-4:]
+                tail_mag = float(np.mean([p.mag for p in tail_pts]))
+                settled = tail_mag < max(self.effective_threshold * 0.85, self._capture_peak_mag * 0.35)
+                if settled and mag >= self.effective_threshold and mag >= tail_mag * 2.1:
+                    # Finalize Knock 1 cleanly BEFORE the new spike enters its window
+                    event = self._finalize_window(ts_ms or int(time.time() * 1000), now_ms)
+                    # Immediately start Knock 2 with short quiet pre-trigger + this new onset spike!
+                    pre_samples = list(tail_pts[-3:])
+                    self._trigger_index = len(pre_samples)
+                    self._capture_samples = pre_samples + [sample]
+                    self._capture_start_ms = now_ms
+                    self._capture_peak_mag = mag
+                    self._was_handling_at_trigger = now_ms < self._handled_until_ms
+                    self._capturing = True
+                    self._history.append(sample)
+                    return (dx, dy, dz), event
+
+            self._capture_samples.append(sample)
+            if mag > self._capture_peak_mag:
+                self._capture_peak_mag = mag
             if elapsed >= self.config.post_ms and len(self._capture_samples) >= 8:
                 event = self._finalize_window(ts_ms or int(time.time() * 1000), now_ms)
                 self._capturing = False
                 self._capture_samples = []
+                self._capture_peak_mag = 0.0
                 self._cooldown_until_ms = now_ms + self.config.cooldown_ms
                 self._history.append(sample)
                 return (dx, dy, dz), event
@@ -236,6 +264,7 @@ class ImpactDetector:
             self._trigger_index = len(pre_samples)
             self._capture_samples = pre_samples + [sample]
             self._capture_start_ms = now_ms
+            self._capture_peak_mag = mag
             self._was_handling_at_trigger = in_settle
             self._capturing = True
             return (dx, dy, dz), None
@@ -315,9 +344,9 @@ class ImpactDetector:
         step = max(1, len(samples) // 120)
         trig_preview = self._trigger_index // step
 
-        # Extract full Vibration FFT + Synchronized Audio Fingerprint (28 ML features)
+        # Extract full Vibration FFT + Synchronized Audio Fingerprint (34 ML features)
         audio_summary = (
-            self.audio_buffer.summarize_window(window_ms=max(260.0, duration_ms + 40.0))
+            self.audio_buffer.summarize_window(window_ms=max(130.0, duration_ms + 20.0))
             if self.audio_buffer is not None
             else None
         )
