@@ -14,8 +14,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,9 +27,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 
 /**
  * Custom Studio Hardware Palette (Warm Alabaster Light & Matte Carbon Dark)
@@ -120,10 +125,13 @@ private fun SeismicConsoleScreen(
     var discoveredHost by remember { mutableStateOf<String?>(null) }
     var activeTab by remember { mutableStateOf("live") } // "live" | "setup"
     var setupBanner by remember { mutableStateOf<String?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var githubToken by remember { mutableStateOf(prefs.getString("github_token", "") ?: "") }
 
     val ui by SeismicForegroundService.state.collectAsState()
 
-    // Zero-IP Auto-Discovery on launch
+    // Zero-IP Auto-Discovery + background update check on launch
     LaunchedEffect(Unit) {
         SeismicStreamer.discoverServer { foundIp, hostName ->
             if (!ui.isStreaming) {
@@ -131,6 +139,11 @@ private fun SeismicConsoleScreen(
                 prefs.edit().putString("host_ip", foundIp).apply()
             }
             discoveredHost = "$hostName ($foundIp)"
+        }
+        AppUpdater.checkLatestRelease(githubToken.ifBlank { null }).onSuccess { rel ->
+            if (rel.isNewer) {
+                availableRelease = rel
+            }
         }
     }
 
@@ -234,6 +247,27 @@ private fun SeismicConsoleScreen(
                     )
                 }
 
+                // Update App Pill (GitHub Releases + Signature Verified)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (availableRelease != null) palette.accent.copy(alpha = 0.14f) else palette.surfaceAlt)
+                        .border(
+                            1.dp,
+                            if (availableRelease != null) palette.accent else palette.border,
+                            RoundedCornerShape(9.dp)
+                        )
+                        .clickable { showUpdateDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (availableRelease != null) "↓ v${availableRelease!!.version}" else "↓ Update",
+                        color = if (availableRelease != null) palette.accent else palette.ink,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 // Light / Dark Theme Toggle
                 Box(
                     modifier = Modifier
@@ -309,6 +343,22 @@ private fun SeismicConsoleScreen(
                 onBanner = { setupBanner = it }
             )
         }
+    }
+
+    if (showUpdateDialog) {
+        UpdateAppDialog(
+            palette = palette,
+            initialRelease = availableRelease,
+            githubToken = githubToken,
+            onSaveToken = { newToken ->
+                githubToken = newToken
+                prefs.edit().putString("github_token", newToken).apply()
+            },
+            onReleaseFound = { rel ->
+                if (rel.isNewer) availableRelease = rel
+            },
+            onDismiss = { showUpdateDialog = false }
+        )
     }
 }
 
@@ -613,5 +663,271 @@ private fun MetricBox(title: String, value: String, color: Color, palette: Studi
         Text(title, color = palette.muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(3.dp))
         Text(value, color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+private fun UpdateAppDialog(
+    palette: StudioPalette,
+    initialRelease: ReleaseInfo?,
+    githubToken: String,
+    onSaveToken: (String) -> Unit,
+    onReleaseFound: (ReleaseInfo) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var statusText by remember { mutableStateOf("Checking GitHub Releases…") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var release by remember { mutableStateOf(initialRelease) }
+    var verifiedApk by remember { mutableStateOf<UpdateVerificationResult?>(null) }
+    var showTokenField by remember { mutableStateOf(false) }
+    var tokenInput by remember { mutableStateOf(githubToken) }
+
+    fun runCheck(tok: String = tokenInput) {
+        checking = true
+        errorText = null
+        statusText = "Checking GitHub Releases (${BuildConfig.GITHUB_REPO})…"
+        scope.launch {
+            val res = AppUpdater.checkLatestRelease(tok.ifBlank { null })
+            checking = false
+            res.onSuccess { rel ->
+                release = rel
+                onReleaseFound(rel)
+                statusText = if (rel.isNewer) {
+                    "Update available: v${rel.version} (${rel.apkName})"
+                } else {
+                    "You are on the latest version (v${BuildConfig.VERSION_NAME})."
+                }
+            }.onFailure { err ->
+                errorText = err.message ?: "Failed to check GitHub Releases."
+                statusText = "Check failed"
+            }
+        }
+    }
+
+    fun startDownloadAndInstall(rel: ReleaseInfo) {
+        if (!AppUpdater.canInstallPackages(context)) {
+            statusText = "Enable 'Allow from this source' for Seismic Desk, then return and tap Install."
+            AppUpdater.openInstallPermissionSettings(context)
+            return
+        }
+        downloading = true
+        errorText = null
+        progress = 0.02f
+        statusText = "Downloading ${rel.apkName}…"
+        scope.launch {
+            val res = AppUpdater.downloadAndVerifyApk(
+                context = context,
+                release = rel,
+                token = tokenInput.ifBlank { null },
+                onProgress = { pct, msg ->
+                    progress = pct
+                    statusText = msg
+                }
+            )
+            downloading = false
+            res.onSuccess { verified ->
+                verifiedApk = verified
+                statusText = if (verified.sha256Matched) {
+                    "Verified SHA-256 + Release Signature! Launching installer…"
+                } else {
+                    "Release Signature Verified! Launching installer…"
+                }
+                AppUpdater.launchApkInstaller(context, verified.apkFile)
+            }.onFailure { err ->
+                errorText = err.message ?: "Update verification failed."
+                statusText = "Verification failed"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (release == null) {
+            runCheck()
+        } else {
+            statusText = if (release!!.isNewer) {
+                "Update available: v${release!!.version} (${release!!.apkName})"
+            } else {
+                "You are on the latest version (v${BuildConfig.VERSION_NAME})."
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = { if (!downloading) onDismiss() }) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Seismic Desk Updates", color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "Installed v${BuildConfig.VERSION_NAME} • Verified Key ${AppUpdater.shortFingerprint()}",
+                        color = palette.muted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Text(
+                    "✕",
+                    color = palette.muted,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clickable(enabled = !downloading) { onDismiss() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+
+            // Status / Verification Box
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceAlt)
+                    .border(1.dp, if (errorText != null) palette.danger else palette.border, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = errorText ?: statusText,
+                    color = when {
+                        errorText != null -> palette.danger
+                        verifiedApk != null -> palette.ok
+                        else -> palette.ink
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                val rel = release
+                if (rel != null) {
+                    val sizeMb = String.format("%.1f MB", rel.apkSizeBytes / (1024.0 * 1024.0))
+                    val digestBadge = if (rel.expectedSha256 != null) "SHA-256 + Signer Check" else "Signer Check"
+                    Text(
+                        "Release ${rel.tagName} • $sizeMb • $digestBadge",
+                        color = palette.muted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    if (rel.notes.isNotBlank()) {
+                        Text(
+                            rel.notes.take(260),
+                            color = palette.muted,
+                            fontSize = 11.sp,
+                            maxLines = 4
+                        )
+                    }
+                }
+
+                if (downloading || checking) {
+                    LinearProgressIndicator(
+                        progress = { if (checking) 0.35f else progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                        color = palette.accent,
+                        trackColor = palette.border
+                    )
+                }
+            }
+
+            // Optional GitHub Token toggle (kept locally on device, never bundled in APK)
+            Text(
+                text = if (showTokenField) "Hide GitHub Token" else "Optional GitHub Token (for private repos / rate limit)",
+                color = palette.muted,
+                fontSize = 10.sp,
+                modifier = Modifier.clickable { showTokenField = !showTokenField }
+            )
+
+            if (showTokenField) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        placeholder = { Text("github_pat_… (stored locally)", fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f),
+                        textStyle = LocalTextStyle.current.copy(color = palette.ink, fontSize = 12.sp)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onSaveToken(tokenInput.trim())
+                            runCheck(tokenInput.trim())
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Save", fontSize = 11.sp, color = palette.ink)
+                    }
+                }
+            }
+
+            // Action Buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    enabled = !checking && !downloading,
+                    onClick = { runCheck() },
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Check Again", color = palette.ink, fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                val rel = release
+                if (rel != null) {
+                    Button(
+                        enabled = !checking && !downloading,
+                        onClick = {
+                            if (verifiedApk != null) {
+                                AppUpdater.launchApkInstaller(context, verifiedApk!!.apkFile)
+                            } else {
+                                startDownloadAndInstall(rel)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (rel.isNewer) palette.accent else palette.ok
+                        ),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                verifiedApk != null -> "Install Verified APK"
+                                rel.isNewer -> "Download & Update"
+                                else -> "Verify & Reinstall"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
     }
 }

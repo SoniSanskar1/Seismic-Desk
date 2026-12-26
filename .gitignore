@@ -15,16 +15,21 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Android / Gradle build outputs
+# Android / Gradle build outputs & signing secrets
 android-app/local.properties
 android-app/.gradle/
 android-app/build/
 android-app/app/build/
+android-app/keystore/
+*.jks
+*.keystore
+keystore.properties
 *.apk
 
-# Desktop PyInstaller build outputs
+# Desktop PyInstaller & release packaging outputs
 build/
 dist/
+release/
 *.spec
 desktop/*.ico
 
