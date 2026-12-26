@@ -298,7 +298,7 @@ private fun SeismicConsoleScreen(
             }
         }
 
-        // Ignore Actions Sleep Banner (if paused via 3x combo)
+        // Ignore Actions Sleep Banner (tap RESUME directly or repeat your Ignore Actions combo!)
         if (ui.actionsIgnored) {
             Row(
                 modifier = Modifier
@@ -306,16 +306,29 @@ private fun SeismicConsoleScreen(
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.warnBg)
                     .border(1.5.dp, palette.warn, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "DESK PAUSED (Ignore Actions ON) — Repeat your Ignore Actions tap to resume",
+                    "DESK PAUSED (Ignore Actions ON) — Repeat your Ignore Actions tap or tap Resume",
                     color = palette.warn,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
+                Box(
+                    modifier = Modifier
+                        .padding(start = 10.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(palette.warn)
+                        .clickable(enabled = ui.serverConnected) {
+                            SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"actions_ignored":false}""")
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text("RESUME", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                }
             }
         }
 

@@ -226,12 +226,26 @@ def run_app() -> None:
     def on_open_browser(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         webbrowser.open(url)
 
+    def _post_actions_config(payload: dict) -> None:
+        import json as _json
+        data = _json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{args.port}/api/actions/config",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=1.5)
+        except Exception:
+            hub.actions.update_config(payload)
+
     def on_toggle_arm(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        hub.actions.update_config({"armed": not hub.actions.armed})
+        _post_actions_config({"armed": not hub.actions.armed})
         icon.update_menu()
 
     def on_toggle_ignore(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        hub.actions.update_config({"actions_ignored": not hub.actions.actions_ignored})
+        _post_actions_config({"actions_ignored": not hub.actions.actions_ignored})
         icon.update_menu()
 
     def on_toggle_startup(icon: pystray.Icon, _item: pystray.MenuItem) -> None:

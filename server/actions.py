@@ -216,6 +216,7 @@ class ActionController:
         }
         self.custom_actions: dict[str, dict[str, Any]] = {}
         self._last_fire_ms: float = 0.0
+        self._last_ignore_toggle_ms: float = 0.0
         self.fired_count: int = 0
         self.last_action: dict[str, Any] | None = None
         self.history: deque[dict[str, Any]] = deque(maxlen=15)
@@ -438,18 +439,20 @@ class ActionController:
         action_id = self.mappings.get(combo_key, "none")
         action_label = self._action_label(action_id)
 
-        # 1. Special `ignore_actions` toggle works ALWAYS (as long as not in cooldown)
+        # 1. Special `ignore_actions` toggle works ALWAYS (uses its own short 300 ms debounce
+        #    so prior actions never block pausing or resuming!)
         if action_id == "ignore_actions":
             now_ms = time.monotonic() * 1000.0
-            if not dry_run and (now_ms - self._last_fire_ms) < self.cooldown_ms:
+            if not dry_run and (now_ms - self._last_ignore_toggle_ms) < 300.0:
                 return {
                     "fired": False,
                     "combo_key": combo_key,
                     "action_id": action_id,
                     "action_label": action_label,
-                    "reason": "Action cooldown",
+                    "reason": "Toggle debounce",
                 }
             if not dry_run:
+                self._last_ignore_toggle_ms = now_ms
                 self._last_fire_ms = now_ms
             self.actions_ignored = not self.actions_ignored
             state_lbl = "Ignore Actions: ON (Desk Paused)" if self.actions_ignored else "Ignore Actions: OFF (Desk Active)"

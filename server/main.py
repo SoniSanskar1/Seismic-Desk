@@ -188,7 +188,7 @@ class SeismicHub:
             "action": act_res,
         }
         await self.broadcast(event)
-        if act_res.get("fired"):
+        if act_res.get("fired") or act_res.get("toggled_ignore"):
             await self.broadcast(self.status_payload())
 
     async def emit_sensor_frame(
@@ -250,15 +250,40 @@ class SeismicHub:
                     if pred is not None:
                         impact_event["prediction"] = pred
                         if pred.get("accepted_hit"):
-                            max_taps = self.actions.max_mapped_taps(pred["label"])
-                            combo_res = await self.combos.register_hit(
-                                label=pred["label"],
-                                zone=pred["zone"],
-                                confidence=pred["confidence"],
-                                max_mapped_taps=max_taps,
-                                on_commit=self._handle_combo_commit,
-                            )
-                            impact_event["combo"] = combo_res
+                            lbl = str(pred["label"]).strip().lower()
+                            # When Ignore Actions (Sleep Mode) is active, ONLY listen to zones
+                            # that have an `ignore_actions` toggle combo so stray taps on other
+                            # zones never interrupt a 3x resume sequence — and use a generous
+                            # >= 850 ms multi-tap window so resuming always works effortlessly!
+                            if self.actions.actions_ignored:
+                                ignore_combos = self.actions.ignore_toggle_combos()
+                                matching_counts = [
+                                    int(ck.split(":")[1])
+                                    for ck in ignore_combos
+                                    if ck.startswith(f"{lbl}:")
+                                ]
+                                if matching_counts:
+                                    combo_res = await self.combos.register_hit(
+                                        label=lbl,
+                                        zone=pred["zone"],
+                                        confidence=pred["confidence"],
+                                        max_mapped_taps=max(matching_counts),
+                                        on_commit=self._handle_combo_commit,
+                                        is_capturing=lambda: self.detector._capturing,
+                                        override_window_ms=max(self.combos.combo_window_ms, 850.0),
+                                    )
+                                    impact_event["combo"] = combo_res
+                            else:
+                                max_taps = self.actions.max_mapped_taps(lbl)
+                                combo_res = await self.combos.register_hit(
+                                    label=lbl,
+                                    zone=pred["zone"],
+                                    confidence=pred["confidence"],
+                                    max_mapped_taps=max_taps,
+                                    on_commit=self._handle_combo_commit,
+                                    is_capturing=lambda: self.detector._capturing,
+                                )
+                                impact_event["combo"] = combo_res
 
             await self.broadcast(impact_event)
             if status_changed:
@@ -673,6 +698,8 @@ async def actions_status() -> dict[str, Any]:
 async def actions_config(request: Request) -> dict[str, Any]:
     """Arm/disarm PC actions, switch presets, or update 1x/2x/3x mappings."""
     body = await request.json()
+    if isinstance(body, dict) and "actions_ignored" in body:
+        hub.combos.cancel_pending()
     updated = hub.actions.update_config(body if isinstance(body, dict) else {})
     await hub.broadcast(hub.status_payload())
     return {"ok": True, "actions": updated}

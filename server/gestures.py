@@ -65,6 +65,8 @@ class ComboGestureEngine:
         confidence: float,
         max_mapped_taps: int,
         on_commit: ComboCallback,
+        is_capturing: Callable[[], bool] | None = None,
+        override_window_ms: float | None = None,
     ) -> dict[str, Any]:
         """
         Register one confident, non-ignored impact hit for `label`.
@@ -118,10 +120,20 @@ class ComboGestureEngine:
                 "confidence": round(confidence, 3),
             }
 
-        # Otherwise wait `combo_window_ms` for a potential 2nd or 3rd tap
+        # Otherwise wait `wait_ms` for a potential 2nd or 3rd tap.
+        # Crucially: if DSP is actively mid-capture of the next knock when the timer
+        # finishes, wait up to 280 ms for that in-flight knock to finish instead of
+        # prematurely splitting a 2x/3x combo!
+        wait_ms = float(override_window_ms) if override_window_ms is not None else self.combo_window_ms
+
         async def _wait_and_commit() -> None:
             try:
-                await asyncio.sleep(self.combo_window_ms / 1000.0)
+                await asyncio.sleep(wait_ms / 1000.0)
+                if is_capturing is not None:
+                    extra_waited = 0
+                    while is_capturing() and extra_waited < 280:
+                        await asyncio.sleep(0.02)
+                        extra_waited += 20
                 payload = self._pop_pending_payload()
                 if payload is not None:
                     await on_commit(payload)
@@ -137,7 +149,7 @@ class ComboGestureEngine:
             "combo_key": f"{clean}:{count}",
             "zone": zone,
             "confidence": round(confidence, 3),
-            "window_ms": self.combo_window_ms,
+            "window_ms": wait_ms,
         }
 
     def _pop_pending_payload(self) -> dict[str, Any] | None:

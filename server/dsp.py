@@ -274,13 +274,14 @@ class ImpactDetector:
 
         duration_ms = float(samples[-1].t_ms - samples[0].t_ms) if len(samples) > 1 else 0.0
 
-        # Track rapid cadence of very soft hits (< 1.8 m/s^2) to catch rapid keyboard typing bursts
+        # Track rapid cadence of very soft hits (< 1.25 m/s^2) to catch mechanical keyboard typing bursts
+        # without ever blocking intentional 3x desk knocks (e.g. toggling Ignore Actions ON/OFF).
         is_typing_burst = False
-        if peak_mag < 1.8:
+        if peak_mag < 1.25:
             self._recent_soft_hits.append(now_ms)
-            while self._recent_soft_hits and (now_ms - self._recent_soft_hits[0]) > 1100.0:
+            while self._recent_soft_hits and (now_ms - self._recent_soft_hits[0]) > 1000.0:
                 self._recent_soft_hits.popleft()
-            if len(self._recent_soft_hits) >= 4:
+            if len(self._recent_soft_hits) >= 5:
                 is_typing_burst = True
 
         # Noise Filter Decision Rules

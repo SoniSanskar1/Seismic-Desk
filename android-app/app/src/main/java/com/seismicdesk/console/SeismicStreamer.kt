@@ -296,12 +296,14 @@ class SeismicStreamer(
                         } else {
                             ""
                         }
+                        val toggledIgnore = act?.optBoolean("toggled_ignore", false) == true
                         _state.update {
                             it.copy(
                                 lastPredictionLabel = "${label.uppercase()}$mult",
                                 lastPredictionZone = zone,
                                 lastConfidencePct = confPct,
                                 lastActionText = actionText,
+                                actionsIgnored = if (toggledIgnore) act!!.optBoolean("actions_ignored", it.actionsIgnored) else it.actionsIgnored,
                             )
                         }
                         return
