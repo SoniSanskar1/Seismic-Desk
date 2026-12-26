@@ -29,28 +29,91 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 
+/**
+ * Custom Studio Hardware Palette (Warm Alabaster Light & Matte Carbon Dark)
+ * Accent: Signal Vermilion (#E04F26) + Forest Pine (#15803D)
+ */
+private data class StudioPalette(
+    val bg: Color,
+    val surface: Color,
+    val surfaceAlt: Color,
+    val border: Color,
+    val ink: Color,
+    val muted: Color,
+    val accent: Color,
+    val ok: Color,
+    val okBg: Color,
+    val warn: Color,
+    val warnBg: Color,
+    val danger: Color,
+)
+
+private val LightStudio = StudioPalette(
+    bg = Color(0xFFF4F1EA),
+    surface = Color(0xFFFCFBF8),
+    surfaceAlt = Color(0xFFEAE5DC),
+    border = Color(0xFFDCD5C9),
+    ink = Color(0xFF171614),
+    muted = Color(0xFF6C675E),
+    accent = Color(0xFFE04F26),
+    ok = Color(0xFF15803D),
+    okBg = Color(0xFFDCFCE7),
+    warn = Color(0xFFB45309),
+    warnBg = Color(0xFFFEF3C7),
+    danger = Color(0xFFC81E1E),
+)
+
+private val DarkStudio = StudioPalette(
+    bg = Color(0xFF111110),
+    surface = Color(0xFF1A1917),
+    surfaceAlt = Color(0xFF24221F),
+    border = Color(0xFF2E2C28),
+    ink = Color(0xFFF3EFE7),
+    muted = Color(0xFF9A948A),
+    accent = Color(0xFFF05A2B),
+    ok = Color(0xFF22C55E),
+    okBg = Color(0xFF143521),
+    warn = Color(0xFFF59E0B),
+    warnBg = Color(0xFF3A280A),
+    danger = Color(0xFFEF4444),
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
+            val prefs = remember { getSharedPreferences("seismic_prefs", Context.MODE_PRIVATE) }
+            var isDark by remember { mutableStateOf(prefs.getBoolean("dark_theme", false)) }
+            val palette = if (isDark) DarkStudio else LightStudio
+
             MaterialTheme(
-                colorScheme = darkColorScheme(
-                    background = Color(0xFF090E17),
-                    surface = Color(0xFF111827),
-                    primary = Color(0xFF34D399),
-                    secondary = Color(0xFF38BDF8),
-                )
+                colorScheme = if (isDark) {
+                    darkColorScheme(background = palette.bg, surface = palette.surface, primary = palette.accent)
+                } else {
+                    lightColorScheme(background = palette.bg, surface = palette.surface, primary = palette.accent)
+                }
             ) {
-                SeismicConsoleScreen()
+                SeismicConsoleScreen(
+                    palette = palette,
+                    isDark = isDark,
+                    onToggleTheme = {
+                        isDark = !isDark
+                        prefs.edit().putBoolean("dark_theme", isDark).apply()
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-fun SeismicConsoleScreen() {
+private fun SeismicConsoleScreen(
+    palette: StudioPalette,
+    isDark: Boolean,
+    onToggleTheme: () -> Unit,
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("seismic_prefs", Context.MODE_PRIVATE) }
     var hostIp by remember { mutableStateOf(prefs.getString("host_ip", "192.168.0.8") ?: "192.168.0.8") }
@@ -60,7 +123,7 @@ fun SeismicConsoleScreen() {
 
     val ui by SeismicForegroundService.state.collectAsState()
 
-    // Zero-IP Auto-Discovery on launch!
+    // Zero-IP Auto-Discovery on launch
     LaunchedEffect(Unit) {
         SeismicStreamer.discoverServer { foundIp, hostName ->
             if (!ui.isStreaming) {
@@ -105,13 +168,18 @@ fun SeismicConsoleScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF090E17))
+            .background(palette.bg)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top Header + Mode Tabs + Start/Stop
+        // Top Header Bar
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -120,300 +188,274 @@ fun SeismicConsoleScreen() {
                     modifier = Modifier
                         .size(11.dp)
                         .clip(CircleShape)
-                        .background(if (ui.isStreaming) Color(0xFF34D399) else Color(0xFF64748B))
+                        .background(if (ui.isStreaming) palette.ok else palette.muted)
                 )
                 Column {
-                    Text("SEISMIC DESK", color = Color(0xFFE5EDF8), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("Seismic Desk", color = palette.ink, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                     Text(
-                        text = discoveredHost?.let { "Auto-Found: $it" } ?: "Fastest IMU + 48 kHz Dual-Mic",
-                        color = if (discoveredHost != null) Color(0xFF34D399) else Color(0xFF8A9BB5),
-                        fontSize = 11.sp
+                        text = if (ui.isStreaming) "${ui.imuHz} Hz • ${ui.micMode}" else "Ready on Wi-Fi",
+                        color = palette.muted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
                     )
+                }
+
+                // Mode Switcher (Live | Calibrate)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.surfaceAlt)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    TabPill("Live", activeTab == "live", palette) { activeTab = "live" }
+                    TabPill("Calibrate", activeTab == "setup", palette) { activeTab = "setup" }
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                // Tab Switcher: LIVE | SETUP DESK
-                Row(
+                // Unmistakable Actions ON / OFF Pill (tap to toggle directly from phone!)
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF111827))
-                        .border(1.dp, Color(0xFF1F2B3E), RoundedCornerShape(10.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (ui.actionsArmed) palette.okBg else palette.surfaceAlt)
+                        .border(1.5.dp, if (ui.actionsArmed) palette.ok else palette.border, RoundedCornerShape(999.dp))
+                        .clickable(enabled = ui.serverConnected) {
+                            SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"armed":${!ui.actionsArmed}}""")
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    TabChip("LIVE", activeTab == "live") { activeTab = "live" }
-                    TabChip("SETUP DESK", activeTab == "setup") { activeTab = "setup" }
+                    Text(
+                        text = if (ui.actionsArmed) "ACTIONS ON" else "ACTIONS OFF",
+                        color = if (ui.actionsArmed) palette.ok else palette.muted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
 
-                StatusPill("${ui.imuHz} Hz", ui.imuHz > 50, Color(0xFF34D399))
-                StatusPill(if (ui.isStereoMic) "Dual-Mic" else ui.micMode, ui.isStereoMic, Color(0xFFC084FC))
+                // Light / Dark Theme Toggle
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.surfaceAlt)
+                        .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                        .clickable { onToggleTheme() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (isDark) "☀ Light" else "☾ Dark",
+                        color = palette.ink,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
 
                 Button(
                     onClick = { toggleStreaming() },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (ui.isStreaming) Color(0xFFDC2626) else Color(0xFF10B981)
+                        containerColor = if (ui.isStreaming) palette.danger else palette.accent
                     ),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Text(if (ui.isStreaming) "STOP" else "START", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(if (ui.isStreaming) "STOP" else "START", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.sp)
                 }
             }
         }
 
-        if (activeTab == "live") {
-            // ================= LIVE DESK CONSOLE VIEW =================
+        // Ignore Actions Sleep Banner (if paused via 3x combo)
+        if (ui.actionsIgnored) {
             Row(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Left Panel: Server IP + Telemetry
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF111827))
-                        .border(1.dp, Color(0xFF1F2B3E), RoundedCornerShape(14.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("COMPUTER IP", color = Color(0xFF8A9BB5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Scan Wi-Fi",
-                                color = Color(0xFF38BDF8),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    SeismicStreamer.discoverServer { ip, name ->
-                                        if (!ui.isStreaming) hostIp = ip
-                                        discoveredHost = "$name ($ip)"
-                                    }
-                                }
-                            )
-                        }
-                        OutlinedTextField(
-                            value = hostIp,
-                            onValueChange = { if (!ui.isStreaming) hostIp = it },
-                            singleLine = true,
-                            enabled = !ui.isStreaming,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = LocalTextStyle.current.copy(
-                                color = Color(0xFFE5EDF8),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 14.sp
-                            )
-                        )
-                        Text(ui.statusMessage, color = Color(0xFF94A3B8), fontSize = 11.sp)
-                        if (ui.isStreaming) {
-                            Text(
-                                "Safe to press Home or lock screen — runs in background!",
-                                color = Color(0xFF34D399),
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TelemetryTile("AUDIO HZ", "${ui.audioCentroidHz} Hz", Color(0xFFC084FC), Modifier.weight(1f))
-                        TelemetryTile("DUAL-MIC LAG", String.format("%+.0f smp", ui.itdSamples), Color(0xFF38BDF8), Modifier.weight(1f))
-                    }
-                }
-
-                // Right Panel: Dual-Mic Compass + Live Zone & Multi-Tap Action
-                Column(
-                    modifier = Modifier
-                        .weight(1.35f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF111827))
-                        .border(1.dp, Color(0xFF1F2B3E), RoundedCornerShape(14.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("LEFT MIC (TOP)", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Text("DUAL-MIC COMPASS", color = Color(0xFF8A9BB5), fontSize = 10.sp)
-                            Text("RIGHT MIC (BOTTOM)", color = Color(0xFF34D399), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(12.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color(0xFF070B13))
-                                .border(1.dp, Color(0xFF1E2D45), RoundedCornerShape(999.dp))
-                        ) {
-                            val normPos = ((ui.lrBalance + 1f) / 2f).coerceIn(0.05f, 0.95f)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(normPos)
-                                    .fillMaxHeight()
-                                    .background(Color(0xFF38BDF8).copy(alpha = 0.55f))
-                            )
-                        }
-                    }
-
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = ui.lastPredictionLabel,
-                            color = if (ui.lastPredictionLabel.startsWith("IGNORED")) Color(0xFFFBBF24) else Color(0xFF34D399),
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        if (ui.lastConfidencePct > 0) {
-                            Text(
-                                "Confidence: ${ui.lastConfidencePct}%  •  Zone: ${ui.lastPredictionZone.uppercase()}",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 12.sp
-                            )
-                        }
-                        if (ui.lastActionText.isNotEmpty()) {
-                            Text(ui.lastActionText, color = Color(0xFF38BDF8), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("left", "center", "right").forEach { z ->
-                            val active = ui.lastPredictionZone == z && ui.lastConfidencePct > 0 && !ui.lastPredictionLabel.startsWith("IGNORED")
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (active) Color(0xFF065F46) else Color(0xFF0B1220))
-                                    .border(1.dp, if (active) Color(0xFF34D399) else Color(0xFF1F2B3E), RoundedCornerShape(8.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(z.uppercase(), color = if (active) Color.White else Color(0xFF64748B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // ================= PHONE-SIDE DESK SETUP & RECORDING VIEW =================
-            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF111827))
-                    .border(1.dp, Color(0xFF1F2B3E), RoundedCornerShape(14.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.SpaceBetween
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.warnBg)
+                    .border(1.5.dp, palette.warn, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    "DESK PAUSED (Ignore Actions ON) — Repeat your Ignore Actions tap to resume",
+                    color = palette.warn,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        if (activeTab == "live") {
+            LiveTabContent(
+                ui = ui,
+                hostIp = hostIp,
+                discoveredHost = discoveredHost,
+                palette = palette,
+                onHostChange = { hostIp = it },
+                onScanClick = {
+                    SeismicStreamer.discoverServer { foundIp, hostName ->
+                        hostIp = foundIp
+                        prefs.edit().putString("host_ip", foundIp).apply()
+                        discoveredHost = "$hostName ($foundIp)"
+                    }
+                }
+            )
+        } else {
+            CalibrateTabContent(
+                ui = ui,
+                hostIp = hostIp,
+                setupBanner = setupBanner,
+                palette = palette,
+                onBanner = { setupBanner = it }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.LiveTabContent(
+    ui: ConsoleUiState,
+    hostIp: String,
+    discoveredHost: String?,
+    palette: StudioPalette,
+    onHostChange: (String) -> Unit,
+    onScanClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Left Connection & Sensor Panel
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("RECORD & SAVE THIS DESK RIGHT FROM YOUR PHONE", color = Color(0xFFE5EDF8), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("COMPUTER IP", color = palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Auto-Scan",
+                        color = palette.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable(enabled = !ui.isStreaming) { onScanClick() }
+                    )
+                }
+
+                OutlinedTextField(
+                    value = hostIp,
+                    onValueChange = { if (!ui.isStreaming) onHostChange(it) },
+                    singleLine = true,
+                    enabled = !ui.isStreaming,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = LocalTextStyle.current.copy(
+                        color = palette.ink,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.sp
+                    )
+                )
+
+                if (discoveredHost != null) {
+                    Text("Found: $discoveredHost", color = palette.ok, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+                Text(ui.statusMessage, color = palette.muted, fontSize = 11.sp)
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricBox("AUDIO", "${ui.audioCentroidHz} Hz", palette.accent, palette, Modifier.weight(1f))
+                MetricBox("ITD LAG", String.format("%+.0f smp", ui.itdSamples), palette.ink, palette, Modifier.weight(1f))
+            }
+        }
+
+        // Right Interactive Surface & Dual-Mic Compass
+        Column(
+            modifier = Modifier
+                .weight(1.35f)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Dual-Mic L <-> R Balance Meter
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("LEFT MIC", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("DUAL-MIC BALANCE", color = palette.muted, fontSize = 10.sp)
+                    Text("RIGHT MIC", color = palette.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.surfaceAlt)
+                        .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                ) {
+                    val normPos = ((ui.lrBalance + 1f) / 2f).coerceIn(0.05f, 0.95f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(normPos)
+                            .fillMaxHeight()
+                            .background(palette.accent)
+                    )
+                }
+            }
+
+            // Live Gesture / Action Readout
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = ui.lastPredictionLabel,
+                    color = if (ui.lastPredictionLabel.startsWith("IGNORED")) palette.warn else palette.accent,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace
+                )
+                if (ui.lastActionText.isNotEmpty()) {
+                    Text(ui.lastActionText, color = palette.ok, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                } else if (ui.lastConfidencePct > 0) {
+                    Text(
+                        "${ui.lastConfidencePct}% • ${ui.lastPredictionZone.uppercase()}",
+                        color = palette.muted,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+
+            // 3-Zone Visual Strip
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("left", "center", "right").forEach { z ->
+                    val active = ui.lastPredictionZone == z && ui.lastConfidencePct > 0 && !ui.lastPredictionLabel.startsWith("IGNORED")
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (active) palette.accent else palette.surfaceAlt)
+                            .border(1.dp, if (active) palette.accent else palette.border, RoundedCornerShape(9.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
-                            text = setupBanner ?: if (!ui.isStreaming) "Tap START above first, then tap a zone below and knock 8 times."
-                            else if (ui.recordingLabel != null) "RECORDING ${ui.recordingLabel!!.uppercase()} — tap your desk now!"
-                            else "Tap any card below to record 8 taps, then tap Save & Activate Desk.",
-                            color = if (ui.recordingLabel != null) Color(0xFFF87171) else Color(0xFF94A3B8),
-                            fontSize = 12.sp
+                            text = z.uppercase(),
+                            color = if (active) Color.White else palette.muted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
                         )
-                    }
-                    if (ui.deskAccuracyPct != null) {
-                        StatusPill("Accuracy: ${ui.deskAccuracyPct}%", true, Color(0xFF34D399))
-                    }
-                }
-
-                // 4 Quick Recording Cards (Left, Center, Right, Ignore Noise)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf(
-                        Triple("left", "LEFT TAP", "Left edge"),
-                        Triple("center", "CENTER KNOCK", "Middle"),
-                        Triple("right", "RIGHT TAP", "Right edge"),
-                        Triple("noise", "IGNORE NOISE", "Mouse / keys"),
-                    ).forEach { (key, title, sub) ->
-                        val isRec = ui.recordingLabel == key
-                        val cnt = ui.sampleCounts[key] ?: 0
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isRec) Color(0xFF3B1219) else Color(0xFF0B1220))
-                                .border(
-                                    width = if (isRec) 2.dp else 1.dp,
-                                    color = if (isRec) Color(0xFFF87171) else if (cnt >= 3) Color(0xFF34D399) else Color(0xFF1F2B3E),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .clickable(enabled = ui.isStreaming) {
-                                    setupBanner = null
-                                    if (isRec) {
-                                        SeismicStreamer.postApi(hostIp, "/api/ml/record/stop")
-                                    } else {
-                                        SeismicStreamer.postApi(hostIp, "/api/ml/record/start", """{"label":"$key"}""")
-                                    }
-                                }
-                                .padding(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(title, color = Color(0xFFE5EDF8), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            Text(sub, color = Color(0xFF8A9BB5), fontSize = 10.sp)
-                            Text(
-                                text = "$cnt / 8",
-                                color = if (isRec) Color(0xFFFCA5A5) else Color(0xFF38BDF8),
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 18.sp
-                            )
-                            Text(
-                                text = if (isRec) "TAP TO STOP" else "TAP TO RECORD",
-                                color = if (isRec) Color(0xFFF87171) else Color(0xFF64748B),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                // Bottom Save & Activate Bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""") { ok, _ ->
-                                setupBanner = if (ok) "Desk recordings cleared." else "Could not reach server."
-                            }
-                        },
-                        enabled = ui.isStreaming
-                    ) {
-                        Text("Reset Recordings", color = Color(0xFF94A3B8))
-                    }
-
-                    Button(
-                        onClick = {
-                            setupBanner = "Saving & activating desk…"
-                            SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""") { ok, _ ->
-                                setupBanner = if (ok) "Desk saved & activated! Switching to Live…" else "Record at least 3 taps in 2 zones first."
-                                if (ok) activeTab = "live"
-                            }
-                        },
-                        enabled = ui.isStreaming && ui.canSaveDesk,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("SAVE & ACTIVATE DESK", fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }
@@ -422,17 +464,137 @@ fun SeismicConsoleScreen() {
 }
 
 @Composable
-private fun TabChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ColumnScope.CalibrateTabContent(
+    ui: ConsoleUiState,
+    hostIp: String,
+    setupBanner: String?,
+    palette: StudioPalette,
+    onBanner: (String?) -> Unit,
+) {
+    val classes = listOf(
+        Triple("left", "Left Tap", "Tap left side of desk"),
+        Triple("center", "Center Knock", "Knock center of desk"),
+        Triple("right", "Right Tap", "Tap right side of desk"),
+        Triple("ignore", "Ignore", "Keys, mouse & bumps"),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("60-Second Desk Calibration", color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    setupBanner ?: "Tap Record on each zone, tap ~10 times, then tap Train Desk.",
+                    color = palette.muted,
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""") { _, _ ->
+                            onBanner("Samples cleared.")
+                        }
+                    },
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("Reset", color = palette.muted, fontSize = 11.sp)
+                }
+
+                Button(
+                    enabled = ui.canSaveDesk,
+                    onClick = {
+                        onBanner("Training desk…")
+                        SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""") { ok, _ ->
+                            onBanner(if (ok) "Desk calibrated & ready!" else "Need at least 3 taps in 2 zones.")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.ok),
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text("Train Desk", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        }
+
+        // 4 Clean Calibration Cards (Left, Center, Right, Ignore)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            classes.forEach { (key, title, subtitle) ->
+                val count = ui.sampleCounts[key] ?: 0
+                val isRec = ui.recordingLabel == key
+                val isReady = count >= 3
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(palette.surfaceAlt)
+                        .border(
+                            1.5.dp,
+                            when {
+                                isRec -> palette.danger
+                                isReady -> palette.ok
+                                else -> palette.border
+                            },
+                            RoundedCornerShape(11.dp)
+                        )
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(title, color = palette.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("$count/10", color = palette.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Text(subtitle, color = palette.muted, fontSize = 10.sp, maxLines = 1)
+                    Button(
+                        onClick = {
+                            if (isRec) {
+                                SeismicStreamer.postApi(hostIp, "/api/ml/record/stop")
+                            } else {
+                                SeismicStreamer.postApi(hostIp, "/api/ml/record/start", """{"label":"$key"}""")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(34.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isRec) palette.danger else palette.ink
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(if (isRec) "STOP" else "RECORD", color = if (isRec) Color.White else palette.surface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabPill(label: String, active: Boolean, palette: StudioPalette, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Color(0xFF1F3354) else Color.Transparent)
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (active) palette.surface else Color.Transparent)
             .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else Color(0xFF8A9BB5),
+            color = if (active) palette.ink else palette.muted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )
@@ -440,32 +602,16 @@ private fun TabChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun StatusPill(text: String, active: Boolean, activeColor: Color) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xFF111827))
-            .border(1.dp, if (active) activeColor.copy(alpha = 0.6f) else Color(0xFF1F2B3E), RoundedCornerShape(999.dp))
-            .padding(horizontal = 9.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (active) activeColor else Color(0xFF64748B)))
-        Text(text, color = Color(0xFFE5EDF8), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-    }
-}
-
-@Composable
-private fun TelemetryTile(title: String, value: String, color: Color, modifier: Modifier = Modifier) {
+private fun MetricBox(title: String, value: String, color: Color, palette: StudioPalette, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF0B1220))
-            .border(1.dp, Color(0xFF1E2D45), RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(9.dp))
+            .background(palette.surfaceAlt)
+            .border(1.dp, palette.border, RoundedCornerShape(9.dp))
             .padding(9.dp)
     ) {
-        Text(title, color = Color(0xFF8A9BB5), fontSize = 10.sp)
+        Text(title, color = palette.muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(3.dp))
-        Text(value, color = color, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+        Text(value, color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
     }
 }

@@ -1,499 +1,378 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Seismic Desk Pro — Smart Surface Console</title>
-  <link rel="stylesheet" href="/static/style.css?v=7.1" />
+  <title>Seismic Desk</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="stylesheet" href="/static/style.css?v=8.0" />
 </head>
 <body>
-  <div class="pro-layout">
-    <!-- Left Navigation Sidebar -->
-    <aside class="sidebar">
-      <div class="sidebar-brand">
-        <div class="logo-mark" id="pulseDot">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-            <polyline points="2 12 6 12 9 4 14 20 17 12 22 12" />
-          </svg>
+  <div class="shell">
+    <!-- Clean Top Navigation Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand" id="pulseDot">
+          <img src="/static/favicon.svg" alt="Seismic Desk" class="brand-icon" />
+          <div class="brand-copy">
+            <span class="brand-name">Seismic Desk</span>
+            <span class="brand-meta" id="hwSummary">Connecting…</span>
+          </div>
         </div>
+
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="live">Desk</button>
+          <button class="tab" data-tab="actions">Actions</button>
+          <button class="tab" data-tab="calibrate">Calibrate</button>
+          <button class="tab" data-tab="lab">Signal Lab</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <!-- Theme Toggle (Light / Dark) -->
+        <button id="btnTheme" class="icon-btn" title="Switch Light / Dark theme" aria-label="Switch theme">
+          <span id="themeIcon">◐</span>
+          <span id="themeLabel">Dark</span>
+        </button>
+
+        <!-- Sound Chime Toggle -->
+        <button id="btnSoundChime" class="icon-btn active" title="Toggle tap feedback sound">
+          <span>♪</span>
+          <span id="chimeLabel">Chime</span>
+        </button>
+
+        <!-- High-Contrast Unmistakable Master Arm Switch -->
+        <button id="btnArmActions" class="arm-switch" role="switch" aria-checked="false">
+          <span class="arm-track"><span class="arm-knob"></span></span>
+          <span class="arm-copy">
+            <strong id="armMainText">ACTIONS OFF</strong>
+            <small id="armSubText">Safe Mode</small>
+          </span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Unmistakable Sleep / Ignore Actions Banner -->
+    <div class="ignore-banner hidden" id="ignoreBanner">
+      <div class="ignore-banner-left">
+        <span class="ignore-dot"></span>
         <div>
-          <div class="brand-title">Seismic Desk <span class="pro-tag">PRO</span></div>
-          <div class="brand-sub">Smart Surface OS</div>
+          <strong>IGNORE ACTIONS ACTIVE — DESK PAUSED</strong>
+          <span id="ignoreBannerHint">All other desk actions are ignored. Repeat your Ignore Actions tap combo to resume.</span>
         </div>
       </div>
+      <button id="btnManualResume" class="btn btn-small">Resume Now</button>
+    </div>
 
-      <nav class="nav-list" role="tablist">
-        <button class="nav-item active" data-tab="live">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M7 20h10M12 16v4"/></svg>
-          <span>Live Desk</span>
-        </button>
-        <button class="nav-item" data-tab="actions">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-          <span>Actions &amp; Combos</span>
-        </button>
-        <button class="nav-item" data-tab="calibrate">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
-          <span>Desk Setup</span>
-        </button>
-        <button class="nav-item dev-only hidden" id="navLabItem" data-tab="lab">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
-          <span>Signal Lab</span>
-        </button>
-        <button class="nav-item" data-tab="setup">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-          <span>Phone &amp; Setup</span>
-        </button>
-      </nav>
-
-      <!-- Sidebar Live Hardware Status Stack -->
-      <div class="sidebar-footer">
-        <div class="hw-card">
-          <div class="hw-row">
-            <span class="hw-dot" id="serverDot"></span>
-            <span class="hw-label" id="serverStatusText">Connecting…</span>
-          </div>
-          <div class="hw-row">
-            <span class="hw-dot" id="sensorDot"></span>
-            <span class="hw-label" id="sensorStatusText">No Phone Stream</span>
-          </div>
-          <div class="hw-row">
-            <span class="hw-dot" id="audioDot"></span>
-            <span class="hw-label" id="audioStatusText">Mic: Off</span>
-          </div>
-          <div class="hw-meta">
-            <span id="sidebarHz">0 Hz</span>
-            <span id="sidebarDeskName">Home Desk</span>
-          </div>
-        </div>
-
-        <button id="btnMicFusion" class="btn btn-full btn-subtle">Enable Computer Mic</button>
-        <button id="btnSoundChime" class="btn btn-full btn-subtle">Sound Chime: ON</button>
-        <button id="btnDevMode" class="btn btn-full btn-subtle">Lab Mode: OFF</button>
+    <!-- Hardware Status Strip -->
+    <div class="status-strip">
+      <div class="status-group">
+        <span class="status-chip"><i class="sdot" id="serverDot"></i><span id="serverStatusText">Server</span></span>
+        <span class="status-chip"><i class="sdot" id="sensorDot"></i><span id="sensorStatusText">Phone Offline</span></span>
+        <span class="status-chip"><i class="sdot" id="audioDot"></i><span id="audioStatusText">Mic Off</span></span>
+        <span class="status-chip mono" id="chipHz">0 Hz</span>
       </div>
-    </aside>
+      <div class="status-group">
+        <span class="status-chip mono" id="chipDeskStatus">Home Desk • Not Calibrated</span>
+        <span class="status-chip mono" id="lanIpChip">IP: …</span>
+        <button id="btnMicFusion" class="btn btn-small btn-ghost">Laptop Mic</button>
+        <button id="btnQuickTare" class="btn btn-small btn-ghost">Zero Flat</button>
+      </div>
+    </div>
 
-    <!-- Main Workspace Area -->
-    <main class="workspace">
-      <!-- Persistent Pro Top Command Bar -->
-      <header class="cmd-bar">
-        <div class="cmd-left">
-          <h1 id="pageTitle">Live Desk</h1>
-          <span class="chip" id="chipDeskStatus">Home Desk • Not Trained</span>
-          <span class="chip chip-accent" id="chipProfileName">Profile: Media &amp; Daily</span>
-        </div>
-        <div class="cmd-right">
-          <button id="btnQuickTare" class="btn btn-ghost">Zero Flat</button>
-          <button id="btnArmActions" class="btn btn-arm">
-            <span class="arm-dot"></span>
-            <span id="armBtnText">PC Actions: DISARMED</span>
-          </button>
-        </div>
-      </header>
-
-      <!-- ================= TAB 1: LIVE DESK (HERO) ================= -->
-      <section class="tab-view active" id="tab-live">
-        <!-- Quick Profile Switcher + KPI Row -->
-        <div class="kpi-strip">
-          <div class="kpi-card">
-            <span class="kpi-label">IMU Stream Rate</span>
-            <div class="kpi-val"><span id="metricHz">0</span> <small>Hz</small></div>
+    <!-- ================= TAB 1: DESK (LIVE OVERVIEW) ================= -->
+    <main class="view active" id="tab-live">
+      <!-- Active Preset Strip + "+ New Preset" -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Active Surface</h2>
+            <p class="sub" id="deskHint">Tap Left, Center, or Right to trigger your mapped Windows shortcuts.</p>
           </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Desk Accuracy</span>
-            <div class="kpi-val accent-ok" id="kpiAccuracy">—</div>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Actions Triggered</span>
-            <div class="kpi-val accent-cyan" id="kpiFired">0</div>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Last Recognized Gesture</span>
-            <div class="kpi-val kpi-small" id="metricEvent">Listening…</div>
-          </div>
+          <div class="gesture-readout" id="predictionPill">Ready</div>
         </div>
 
-        <!-- Hero Interactive Desk Stage -->
-        <div class="panel hero-panel">
-          <div class="panel-header">
-            <div>
-              <h2>Interactive Seismic Surface</h2>
-              <p class="hint" id="deskHint">Tap Left, Center (2×/3×), or Right — or set down trained objects to fire Windows actions.</p>
-            </div>
-            <div class="hero-badges">
-              <div class="combo-pill" id="predictionPill">Waiting for trained desk…</div>
-            </div>
+        <div class="preset-bar">
+          <div class="preset-pills" id="quickPresetPills"></div>
+          <button class="preset-add-btn" id="btnQuickNewPreset">+ New Preset</button>
+        </div>
+
+        <!-- Inline Quick Preset Creator -->
+        <div class="inline-creator hidden" id="quickPresetCreator">
+          <input type="text" id="inputQuickPreset" class="input" placeholder="Preset name (e.g. Slides, Coding, Calls)…" maxlength="28" />
+          <button id="btnConfirmQuickPreset" class="btn btn-primary btn-small">Create Preset</button>
+          <button id="btnCancelQuickPreset" class="btn btn-ghost btn-small">Cancel</button>
+        </div>
+
+        <!-- 3-Zone Physical Desk Mat -->
+        <div class="desk-mat" id="deskSurface">
+          <div class="zone-pad" id="zoneLeft">
+            <span class="zone-label">LEFT</span>
+            <div class="zone-actions" id="zoneLeftBindings"></div>
           </div>
-
-          <!-- Quick Preset Profile Bar -->
-          <div class="profile-pills" id="quickProfilePills"></div>
-
-          <!-- Live Per-Class Confidence Strip -->
-          <div class="prob-bars hidden" id="probBars"></div>
-
-          <!-- Glowing 3-Zone Desk Stage -->
-          <div class="desk-surface" id="deskSurface">
-            <div class="zone" id="zoneLeft">
-              <span class="zone-badge">LEFT ZONE</span>
-              <div class="zone-bindings" id="zoneLeftBindings"></div>
+          <div class="zone-pad zone-center" id="zoneCenter">
+            <div class="phone-device" id="phoneOutline">
+              <span class="phone-cam"></span>
+              <span>Redmi Note 8 Pro</span>
             </div>
-            <div class="zone zone-center" id="zoneCenter">
-              <div class="phone-outline" id="phoneOutline">
-                <div class="phone-camera"></div>
-                <span>Redmi Note 8 Pro</span>
-              </div>
-              <span class="zone-badge">CENTER ZONE</span>
-              <div class="zone-bindings" id="zoneCenterBindings"></div>
-            </div>
-            <div class="zone" id="zoneRight">
-              <span class="zone-badge">RIGHT ZONE</span>
-              <div class="zone-bindings" id="zoneRightBindings"></div>
-            </div>
-            <div class="ripple" id="deskRipple"></div>
+            <span class="zone-label">CENTER</span>
+            <div class="zone-actions" id="zoneCenterBindings"></div>
+          </div>
+          <div class="zone-pad" id="zoneRight">
+            <span class="zone-label">RIGHT</span>
+            <div class="zone-actions" id="zoneRightBindings"></div>
+          </div>
+          <div class="ripple" id="deskRipple"></div>
+        </div>
+
+        <!-- Confidence Strip -->
+        <div class="prob-strip hidden" id="probBars"></div>
+      </section>
+
+      <!-- Live Bottom Grid: Seismograph + Activity -->
+      <div class="two-col">
+        <section class="card">
+          <div class="card-head tight">
+            <h3>Live Vibration</h3>
+            <span class="mono muted" id="liveMiniEnergy">0.00 m/s²</span>
+          </div>
+          <div class="mini-scope">
+            <canvas id="miniSeismoCanvas"></canvas>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head tight">
+            <h3>Recent Activity</h3>
+            <span class="mono muted" id="kpiFired">0 fired</span>
+          </div>
+          <div class="activity-list" id="liveActionHistory">
+            <div class="empty">Switch <strong>ACTIONS ON</strong> in the top right and tap your desk!</div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ================= TAB 2: ACTIONS & MULTI-TAP COMBOS ================= -->
+    <main class="view" id="tab-actions">
+      <!-- Presets Management Card -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Presets</h2>
+            <p class="sub">Start with <strong>Default</strong> and click <strong>+ New Preset</strong> anytime to create custom layouts for meetings, slides, or coding.</p>
+          </div>
+          <div class="combo-timing">
+            <label for="sliderComboWindow">Multi-tap speed: <strong id="valComboWindow">580 ms</strong></label>
+            <input type="range" id="sliderComboWindow" min="300" max="1200" step="20" value="580" />
           </div>
         </div>
 
-        <!-- Bottom Live Split: Compact Seismograph + Recent Fired Actions -->
-        <div class="live-bottom-grid">
-          <div class="panel">
-            <div class="panel-header compact">
-              <h2>Live Desk Seismograph</h2>
-              <span class="hint" id="liveMiniEnergy">0.00 m/s²</span>
-            </div>
-            <div class="mini-canvas-wrap">
-              <canvas id="miniSeismoCanvas"></canvas>
-            </div>
-          </div>
+        <div class="preset-bar">
+          <div class="preset-pills" id="actionsPresetPills"></div>
+          <button class="preset-add-btn" id="btnActionsNewPreset">+ New Preset</button>
+        </div>
 
-          <div class="panel">
-            <div class="panel-header compact">
-              <h2>Recent Actions Fired</h2>
-              <button class="btn btn-small btn-ghost" data-jump="actions">Edit Combos →</button>
-            </div>
-            <div class="action-history" id="liveActionHistory">
-              <div class="empty-note">Arm PC Actions above and tap your desk to fire Windows shortcuts!</div>
-            </div>
-          </div>
+        <div class="inline-creator hidden" id="actionsPresetCreator">
+          <input type="text" id="inputActionsPreset" class="input" placeholder="New preset name…" maxlength="28" />
+          <button id="btnConfirmActionsPreset" class="btn btn-primary btn-small">Create Preset</button>
+          <button id="btnCancelActionsPreset" class="btn btn-ghost btn-small">Cancel</button>
         </div>
       </section>
 
-      <!-- ================= TAB 2: ACTIONS & MULTI-TAP COMBOS ================= -->
-      <section class="tab-view" id="tab-actions">
-        <!-- Preset Profiles Row -->
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>Action Profiles (One-Click Mode Switch)</h2>
-              <p class="hint">Switch your entire desk's 1×, 2×, and 3× tap mappings instantly depending on what you're doing.</p>
-            </div>
-            <div class="combo-window-box">
-              <label for="sliderComboWindow">Combo Window: <strong id="valComboWindow">580 ms</strong></label>
-              <input type="range" id="sliderComboWindow" min="300" max="1200" step="20" value="580" />
-            </div>
+      <!-- 3-Zone Multi-Tap Matrix (ONLY Left, Center, Right) -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Tap Combos (1× Single • 2× Double • 3× Triple)</h2>
+            <p class="sub">Assign <strong>Ignore Actions</strong> to any combo (default: <strong>Center 3×</strong>) to pause &amp; resume all other actions hands-free.</p>
           </div>
-          <div class="profile-cards-grid" id="profileCardsGrid"></div>
+        </div>
+        <div class="combo-matrix" id="comboMatrix"></div>
+      </section>
+
+      <!-- Custom Macro Builder -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Custom Actions (Hotkeys &amp; Websites)</h2>
+            <p class="sub">Build your own Windows hotkey (<code>ctrl+shift+p</code>, <code>win+1</code>) or website launcher and assign it to any tap slot above.</p>
+          </div>
+        </div>
+        <div class="macro-row">
+          <input type="text" id="macroName" class="input" placeholder="Action name (e.g. Open Spotify)" maxlength="36" />
+          <select id="macroKind" class="select">
+            <option value="hotkey">Keyboard Hotkey</option>
+            <option value="url">Open Website / URL</option>
+          </select>
+          <input type="text" id="macroValue" class="input grow" placeholder="e.g. ctrl+shift+m or https://open.spotify.com" maxlength="200" />
+          <button id="btnAddMacro" class="btn btn-primary">+ Create</button>
+        </div>
+        <div class="macro-tags" id="customMacroList"></div>
+      </section>
+    </main>
+
+    <!-- ================= TAB 3: 60-SECOND CALIBRATION ================= -->
+    <main class="view" id="tab-calibrate">
+      <!-- Multi-Desk Profiles -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Desk Profiles</h2>
+            <p class="sub">Save a separate calibration for every desk you use.</p>
+          </div>
+          <div class="row-inline">
+            <input type="text" id="inputNewDesk" class="input" placeholder="New desk name…" maxlength="32" />
+            <button id="btnCreateDesk" class="btn btn-primary">+ New Desk</button>
+          </div>
+        </div>
+        <div class="desk-pills" id="deskProfilePills"></div>
+      </section>
+
+      <!-- 4-Class Calibration (Left, Center, Right, Ignore) -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Calibrate — <span id="calDeskTitle">Home Desk</span></h2>
+            <p class="sub">Record ~10 taps each for <strong>Left</strong>, <strong>Center</strong>, <strong>Right</strong>, and record keyboard typing / mouse movement / wrist bumps inside <strong>Ignore</strong>.</p>
+          </div>
+          <div class="row-inline">
+            <span class="tag" id="mlStatusBadge">Not Trained</span>
+            <span class="tag tag-ok hidden" id="mlAccBadge">CV: —</span>
+          </div>
         </div>
 
-        <!-- Multi-Tap 1x / 2x / 3x Matrix -->
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>Multi-Tap Combo Matrix (1× Single • 2× Double • 3× Triple)</h2>
-              <p class="hint">Map different Windows actions to 1, 2, or 3 taps on the same zone! Leave <strong>Center 1×</strong> set to <em>No Action</em> so resting your wrist never misfires.</p>
-            </div>
+        <div class="rec-banner hidden" id="recordingBanner">
+          <div class="row-inline">
+            <span class="rec-dot"></span>
+            <span id="recordingText">RECORDING…</span>
           </div>
-          <div class="combo-matrix" id="comboMatrix"></div>
+          <button id="btnStopRecord" class="btn btn-danger btn-small">Stop Recording</button>
         </div>
 
-        <!-- Custom Hotkey & URL Macro Builder -->
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>Custom Macro Builder (Hotkeys &amp; Websites)</h2>
-              <p class="hint">Create your own custom actions (e.g. <code>ctrl+shift+p</code>, <code>win+1</code>, or <code>https://open.spotify.com</code>) and assign them to any tap combo above.</p>
-            </div>
-          </div>
+        <div class="cal-grid" id="classGrid"></div>
 
-          <div class="macro-form">
-            <input type="text" id="macroName" class="text-input" placeholder="Action name (e.g. Open Spotify)" maxlength="36" />
-            <select id="macroKind" class="select-input">
-              <option value="hotkey">Keyboard Hotkey</option>
-              <option value="url">Open Website / URL</option>
+        <div class="cal-footer">
+          <div class="row-inline">
+            <select id="selectModelType" class="select">
+              <option value="rf">Random Forest (Recommended)</option>
+              <option value="knn">k-Nearest Neighbors (k-NN)</option>
             </select>
-            <input type="text" id="macroValue" class="text-input flex-1" placeholder="e.g. ctrl+shift+m or https://open.spotify.com" maxlength="200" />
-            <button id="btnAddMacro" class="btn btn-primary">+ Create Action</button>
+            <button id="btnResetMl" class="btn btn-ghost btn-small">Reset Desk</button>
           </div>
+          <button id="btnTrainDesk" class="btn btn-accent" disabled>Train This Desk</button>
+        </div>
 
-          <div class="macro-list" id="customMacroList"></div>
+        <div class="clues-row hidden" id="topFeaturesBar">
+          <span class="muted small">Strongest signals:</span>
+          <div class="row-inline" id="topFeaturesPills"></div>
         </div>
       </section>
+    </main>
 
-      <!-- ================= TAB 3: 60-SECOND CALIBRATION ================= -->
-      <section class="tab-view" id="tab-calibrate">
-        <!-- Multi-Desk Profile Switcher -->
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>Saved Desk Profiles (Place Phone on Any Desk)</h2>
-              <p class="hint">Calibrate and save separate profiles for your Home Desk, Office Desk, or a Glass Table — switch in 1 click!</p>
-            </div>
-            <div class="desk-creator">
-              <input type="text" id="inputNewDesk" class="text-input" placeholder="New desk name (e.g. Office Glass)…" maxlength="32" />
-              <button id="btnCreateDesk" class="btn btn-primary">+ New Desk</button>
-            </div>
+    <!-- ================= TAB 4: SIGNAL LAB & SETUP ================= -->
+    <main class="view" id="tab-lab">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 id="chartTitle">Live Seismograph (High-Pass Filtered)</h2>
+            <p class="sub" id="baselineHint">EMA filter removes gravity &amp; camera-bump tilt continuously.</p>
           </div>
-          <div class="desk-pills" id="deskProfilePills"></div>
-        </div>
-
-        <!-- Hands-Free Guided Setup Wizard -->
-        <div class="panel wizard-panel" id="wizardPanel">
-          <div class="panel-header compact">
-            <div>
-              <h2>Guided 60-Second Desk Setup (Recommended)</h2>
-              <p class="hint">Follow 4 quick hands-free steps — automatically advances as you tap and saves your desk at the end!</p>
+          <div class="row-inline">
+            <div class="seg">
+              <button id="modeAccel" class="seg-btn active">Accel</button>
+              <button id="modeGyro" class="seg-btn">Gyro</button>
             </div>
-            <button id="btnStartWizard" class="btn btn-train">Start Guided Setup</button>
-          </div>
-
-          <div class="wizard-active hidden" id="wizardActiveBox">
-            <div class="wizard-step-head">
-              <span class="badge badge-ok" id="wizardStepBadge">Step 1 of 4</span>
-              <span class="wizard-count" id="wizardStepCount">0 / 8 taps</span>
-            </div>
-            <div class="wizard-prompt" id="wizardPrompt">Tap the LEFT side of your desk 8 times</div>
-            <div class="class-progress-track wizard-bar">
-              <div class="class-progress-fill" id="wizardProgressFill" style="width:0%"></div>
-            </div>
-            <div class="wizard-actions">
-              <button id="btnWizardSkip" class="btn btn-small">Skip Step →</button>
-              <button id="btnWizardFinish" class="btn btn-small btn-primary">Save &amp; Activate Now</button>
-              <button id="btnWizardCancel" class="btn btn-small btn-ghost">Cancel</button>
-            </div>
+            <label class="chk"><input type="checkbox" id="toggleX" checked /> X</label>
+            <label class="chk"><input type="checkbox" id="toggleY" checked /> Y</label>
+            <label class="chk"><input type="checkbox" id="toggleZ" checked /> Z</label>
+            <button id="btnTare" class="btn btn-small">Tare</button>
+            <button id="btnPause" class="btn btn-small">Pause</button>
+            <button id="btnClear" class="btn btn-small btn-ghost">Clear</button>
           </div>
         </div>
 
-        <!-- Desk Recording Cards -->
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>Manual Zone &amp; Object Recordings — <span id="calDeskTitle">Home Desk</span></h2>
-              <p class="hint">Record 8–10 taps for any zone or object (plus <strong>Noise / Ignore</strong> for mouse, keyboard &amp; wrist rests), then click <strong>Save &amp; Activate Desk</strong>.</p>
-            </div>
-            <div class="ml-header-badges">
-              <span class="badge" id="mlStatusBadge">Not Set Up Yet</span>
-              <span class="badge badge-ok hidden" id="mlAccBadge">Accuracy: —</span>
-            </div>
+        <div class="scope-wrap">
+          <canvas id="seismoCanvas"></canvas>
+        </div>
+
+        <div class="meters">
+          <div class="meter-row">
+            <span>Vibration</span>
+            <div class="meter-track"><div class="meter-fill" id="energyFill"></div></div>
+            <span class="mono" id="energyReadout">0.00 m/s²</span>
           </div>
-
-          <div class="recording-banner hidden" id="recordingBanner">
-            <div class="rec-left">
-              <span class="rec-dot"></span>
-              <span id="recordingText">RECORDING…</span>
-            </div>
-            <button id="btnStopRecord" class="btn btn-small btn-danger">Stop Recording</button>
-          </div>
-
-          <div class="class-grid" id="classGrid"></div>
-
-          <div class="ml-toolbar">
-            <div class="custom-label-row">
-              <input type="text" id="inputCustomLabel" class="text-input" placeholder="Add custom object (e.g. bottle, pen)…" maxlength="24" />
-              <button id="btnAddClass" class="btn btn-small">+ Add Object</button>
-            </div>
-
-            <div class="train-controls">
-              <select id="selectModelType" class="select-input dev-only hidden" aria-label="ML Model">
-                <option value="rf">Random Forest (Recommended)</option>
-                <option value="knn">k-Nearest Neighbors (k-NN)</option>
-              </select>
-              <button id="btnTrainDesk" class="btn btn-train" disabled>Save &amp; Activate Desk</button>
-              <button id="btnResetMl" class="btn btn-ghost btn-small">Reset Desk</button>
-            </div>
-          </div>
-
-          <div class="top-features-bar dev-only hidden" id="topFeaturesBar">
-            <span class="tf-label">Top physical clues learned for this desk:</span>
-            <div class="tf-pills" id="topFeaturesPills"></div>
+          <div class="meter-row">
+            <span>Acoustic</span>
+            <div class="meter-track"><div class="meter-fill fill-audio" id="audioFill"></div></div>
+            <span class="mono" id="audioReadout">Mic Off</span>
           </div>
         </div>
       </section>
 
-      <!-- ================= TAB 4: SIGNAL LAB (DSP & FFT) ================= -->
-      <section class="tab-view" id="tab-lab">
-        <div class="kpi-strip">
-          <div class="kpi-card">
-            <span class="kpi-label">Vertical Shock (Δaz)</span>
-            <div class="kpi-val accent-ok"><span id="metricDeltaZ">0.00</span> <small>m/s²</small></div>
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>250 ms Impact &amp; FFT Spectrum</h2>
+            <p class="sub">Valid: <strong id="countAccepted">0</strong> • Filtered: <strong id="countRejected">0</strong> • Noise Floor: <strong id="metricNoiseFloor">0.000</strong> m/s² • Gyro: <strong id="metricGyro">0.000</strong> rad/s</p>
           </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Ambient Noise Floor</span>
-            <div class="kpi-val"><span id="metricNoiseFloor">0.000</span> <small>m/s²</small></div>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Gyro Rotation |ω|</span>
-            <div class="kpi-val accent-purple"><span id="metricGyro">0.000</span> <small>rad/s</small></div>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Valid / Rejected</span>
-            <div class="kpi-val"><span class="accent-ok" id="countAccepted">0</span> / <span class="accent-warn" id="countRejected">0</span></div>
-          </div>
+          <button id="btnClearLog" class="btn btn-small btn-ghost">Clear Log</button>
         </div>
 
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 id="chartTitle">3-Axis Accelerometer Seismograph (High-Pass Filtered)</h2>
-              <p class="hint" id="baselineHint">EMA high-pass filter continuously removes gravity &amp; camera-bump tilt.</p>
-            </div>
-            <div class="controls">
-              <div class="mode-switch">
-                <button id="modeAccel" class="mode-btn active">Accel</button>
-                <button id="modeGyro" class="mode-btn">Gyro</button>
+        <div class="lab-grid">
+          <div>
+            <div class="two-col tight-gap">
+              <div>
+                <div class="mini-head"><span id="snapshotTitle">250 ms Capture</span><span class="mono muted" id="snapshotMeta">—</span></div>
+                <div class="sub-scope"><canvas id="snapshotCanvas"></canvas></div>
               </div>
-              <label class="axis-toggle axis-x"><input type="checkbox" id="toggleX" checked /> X</label>
-              <label class="axis-toggle axis-y"><input type="checkbox" id="toggleY" checked /> Y</label>
-              <label class="axis-toggle axis-z"><input type="checkbox" id="toggleZ" checked /> Z</label>
-              <button id="btnTare" class="btn btn-primary">Tare Flat</button>
-              <button id="btnPause" class="btn">Pause</button>
-              <button id="btnClear" class="btn btn-ghost">Clear</button>
+              <div>
+                <div class="mini-head"><span>FFT Spectrum</span><span class="mono muted" id="fftMeta">SciPy rfft</span></div>
+                <div class="sub-scope"><canvas id="fftCanvas"></canvas></div>
+              </div>
+            </div>
+
+            <div class="sliders-3">
+              <div class="slider-box">
+                <div class="mini-head"><label for="sliderThreshold">Threshold</label><strong class="mono" id="valThreshold">0.60 m/s²</strong></div>
+                <input type="range" id="sliderThreshold" min="0.25" max="4.0" step="0.05" value="0.60" />
+              </div>
+              <div class="slider-box">
+                <div class="mini-head"><label for="sliderCrest">Sharpness</label><strong class="mono" id="valCrest">1.70×</strong></div>
+                <input type="range" id="sliderCrest" min="1.1" max="3.2" step="0.05" value="1.70" />
+              </div>
+              <div class="slider-box">
+                <div class="mini-head"><label for="sliderZRatio">Z-Ratio</label><strong class="mono" id="valZRatio">0.30×</strong></div>
+                <input type="range" id="sliderZRatio" min="0.0" max="2.5" step="0.05" value="0.30" />
+              </div>
             </div>
           </div>
 
-          <div class="canvas-wrap">
-            <canvas id="seismoCanvas"></canvas>
-          </div>
-
-          <div class="meters-stack">
-            <div class="energy-bar-row">
-              <span class="energy-label">Desk Vibration</span>
-              <div class="energy-track"><div class="energy-fill" id="energyFill"></div></div>
-              <span class="energy-readout" id="energyReadout">0.00 m/s²</span>
-            </div>
-            <div class="energy-bar-row">
-              <span class="energy-label">Mic Acoustic</span>
-              <div class="energy-track"><div class="energy-fill audio-fill" id="audioFill"></div></div>
-              <span class="energy-readout" id="audioReadout">Mic Off</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>250 ms Impact Capture &amp; SciPy FFT Spectrum (34 Features)</h2>
-              <p class="hint">Inspect captured vibration physics, frequency spectrum, dual-mic ITD lag, and tune live DSP sensitivity.</p>
-            </div>
-            <button id="btnClearLog" class="btn btn-small btn-ghost">Clear Log</button>
-          </div>
-
-          <div class="dsp-grid">
-            <div class="dsp-left">
-              <div class="dual-charts">
-                <div>
-                  <div class="snapshot-header">
-                    <span class="snapshot-title" id="snapshotTitle">Waiting for impact…</span>
-                    <span class="snapshot-meta" id="snapshotMeta">250 ms slice</span>
-                  </div>
-                  <div class="snapshot-wrap"><canvas id="snapshotCanvas"></canvas></div>
-                </div>
-                <div>
-                  <div class="snapshot-header">
-                    <span class="snapshot-title">Vibration FFT Spectrum</span>
-                    <span class="snapshot-meta" id="fftMeta">SciPy rfft</span>
-                  </div>
-                  <div class="snapshot-wrap"><canvas id="fftCanvas"></canvas></div>
-                </div>
-              </div>
-
-              <div class="fp-strip">
-                <div class="fp-cell"><span class="fp-label">Dominant Freq</span><span class="fp-val" id="fpDomFreq">—</span></div>
-                <div class="fp-cell"><span class="fp-label">Spectral Centroid</span><span class="fp-val" id="fpCentroid">—</span></div>
-                <div class="fp-cell"><span class="fp-label">Decay Speed</span><span class="fp-val" id="fpDecay">—</span></div>
-                <div class="fp-cell"><span class="fp-label">Dir Corr (XZ/YZ)</span><span class="fp-val" id="fpPolarity">—</span></div>
-                <div class="fp-cell"><span class="fp-label">Audio Brightness</span><span class="fp-val accent-purple" id="fpAudioFreq">Mic Off</span></div>
-                <div class="fp-cell"><span class="fp-label">Dual-Mic L/R &amp; ITD</span><span class="fp-val accent-purple" id="fpAudioBands">—</span></div>
-              </div>
-
-              <div class="sliders-grid">
-                <div class="slider-card">
-                  <div class="slider-top"><label for="sliderThreshold">Impact Threshold</label><span id="valThreshold">0.60 m/s²</span></div>
-                  <input type="range" id="sliderThreshold" min="0.25" max="4.0" step="0.05" value="0.60" />
-                  <span class="slider-hint">Lower for light far-edge taps; raise if keyboard triggers.</span>
-                </div>
-                <div class="slider-card">
-                  <div class="slider-top"><label for="sliderCrest">Sharpness (Crest)</label><span id="valCrest">1.70×</span></div>
-                  <input type="range" id="sliderCrest" min="1.1" max="3.2" step="0.05" value="1.70" />
-                  <span class="slider-hint">Peak / RMS ratio. Rejects continuous hums &amp; fan noise.</span>
-                </div>
-                <div class="slider-card">
-                  <div class="slider-top"><label for="sliderZRatio">Vertical Z-Ratio</label><span id="valZRatio">0.30×</span></div>
-                  <input type="range" id="sliderZRatio" min="0.0" max="2.5" step="0.05" value="0.30" />
-                  <span class="slider-hint">Keep 0.2–0.5× for light Left/Right side taps.</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="dsp-right">
-              <div class="event-log" id="eventLog">
-                <div class="empty-note">Knock on your desk to inspect captured waveforms &amp; FFT fingerprints!</div>
-              </div>
-            </div>
+          <div class="event-log" id="eventLog">
+            <div class="empty">Tap your desk to inspect DSP metrics and FFT frequencies.</div>
           </div>
         </div>
       </section>
 
-      <!-- ================= TAB 5: PHONE & SETUP ================= -->
-      <section class="tab-view" id="tab-setup">
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>Connect Your Redmi Note 8 Pro</h2>
-              <p class="hint">Connect both your phone and Windows laptop to the same Wi-Fi network.</p>
-            </div>
-            <span class="badge" id="lanIpBadge">Detecting LAN IP…</span>
+      <!-- Compact Phone Connection Card -->
+      <section class="card">
+        <div class="card-head tight">
+          <div>
+            <h3>Phone Connection</h3>
+            <p class="sub">Install the <strong>Seismic Desk</strong> Android app on your phone (same Wi-Fi) — it auto-discovers your laptop IP or enter it manually below.</p>
           </div>
-
-          <div class="setup-cards">
-            <div class="setup-card featured">
-              <div class="setup-card-head">
-                <span class="badge badge-ok">RECOMMENDED • ZERO-IP AUTO-CONNECT</span>
-                <h3>Native Android App (Redmi Note 8 Pro)</h3>
-              </div>
-              <p class="hint">Auto-discovers your computer on Wi-Fi, runs in the <strong>background / screen-off</strong>, and lets you record &amp; save your desk directly from the phone!</p>
-              <div class="copy-row">
-                <code id="nativeIpDisplay">192.168.0.8</code>
-                <button class="btn btn-small" id="btnCopyIp">Copy IP</button>
-              </div>
-              <ol class="setup-steps">
-                <li>Install <code>android-app\app\build\outputs\apk\debug\app-debug.apk</code> on your phone.</li>
-                <li>Open <strong>Seismic Desk</strong> — it automatically finds your computer on Wi-Fi! Lay it <strong>landscape</strong> on your desk and tap <strong>START</strong>.</li>
-                <li>On MIUI/Redmi: Settings → Apps → Seismic Desk → Battery Saver → <strong>No restrictions</strong> for uninterrupted screen-off streaming.</li>
-              </ol>
-            </div>
-
-            <div class="setup-card">
-              <div class="setup-card-head">
-                <span class="badge">WINDOWS &amp; MACOS DESKTOP</span>
-                <h3>Background Tray App &amp; Local Server</h3>
-              </div>
-              <p class="hint">Runs silently in your System Tray / Menu Bar (detected OS: <strong id="detectedPlatform">Windows</strong>).</p>
-              <div class="copy-row">
-                <code id="udpTargetDisplay">192.168.0.8 : 5555</code>
-              </div>
-              <ol class="setup-steps">
-                <li><strong>Windows App:</strong> Run <code>dist\SeismicDesk.exe</code> (or <code>python desktop/tray_app.py</code>) — sits in the System Tray with optional <em>Launch at Startup</em>.</li>
-                <li><strong>macOS Local Run:</strong> Run <code>./desktop/run_mac.sh</code> in Terminal and grant Accessibility permission once for shortcuts.</li>
-                <li><strong>Backup Sensor App:</strong> HyperIMU (Play Store) also works over UDP port <code>5555</code>.</li>
-              </ol>
-            </div>
+          <div class="row-inline">
+            <code class="ip-code" id="nativeIpDisplay">192.168.0.8</code>
+            <button id="btnCopyIp" class="btn btn-small">Copy IP</button>
           </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- Floating Toast Stack -->
+  <!-- Floating Toasts -->
   <div class="toast-stack" id="toastStack"></div>
 
-  <script src="/static/app.js?v=7.1"></script>
+  <script src="/static/app.js?v=8.0"></script>
 </body>
 </html>

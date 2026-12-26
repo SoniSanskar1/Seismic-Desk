@@ -656,9 +656,33 @@ async def actions_status() -> dict[str, Any]:
 
 @app.post("/api/actions/config")
 async def actions_config(request: Request) -> dict[str, Any]:
-    """Arm/disarm PC actions, switch preset profiles, or update 1x/2x/3x mappings."""
+    """Arm/disarm PC actions, switch presets, or update 1x/2x/3x mappings."""
     body = await request.json()
     updated = hub.actions.update_config(body if isinstance(body, dict) else {})
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "actions": updated}
+
+
+@app.post("/api/actions/presets/create")
+async def actions_preset_create(request: Request) -> dict[str, Any]:
+    """Create a new user preset via the '+ New Preset' button."""
+    body = await request.json()
+    try:
+        updated = hub.actions.create_preset(str(body.get("name", "")))
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "actions": updated}
+
+
+@app.post("/api/actions/presets/delete")
+async def actions_preset_delete(request: Request) -> dict[str, Any]:
+    """Delete a custom user preset."""
+    body = await request.json()
+    try:
+        updated = hub.actions.delete_preset(str(body.get("preset_id", "")))
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     await hub.broadcast(hub.status_payload())
     return {"ok": True, "actions": updated}
 

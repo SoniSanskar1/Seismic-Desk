@@ -50,11 +50,13 @@ data class ConsoleUiState(
     val statusMessage: String = "Lay phone landscape on desk & tap START",
     // Phone-side Desk Setup & Zero-IP Auto-Discovery state
     val recordingLabel: String? = null,
-    val sampleCounts: Map<String, Int> = mapOf("left" to 0, "center" to 0, "right" to 0, "noise" to 0),
+    val sampleCounts: Map<String, Int> = mapOf("left" to 0, "center" to 0, "right" to 0, "ignore" to 0),
     val canSaveDesk: Boolean = false,
     val isDeskReady: Boolean = false,
     val deskAccuracyPct: Int? = null,
     val discoveredInfo: String? = null,
+    val actionsArmed: Boolean = false,
+    val actionsIgnored: Boolean = false,
 )
 
 /**
@@ -255,9 +257,10 @@ class SeismicStreamer(
                     val msgType = msg.optString("type")
 
                     if (msgType == "status") {
-                        val ml = msg.optJSONObject("ml") ?: return
-                        val recLbl = if (ml.isNull("recording_label")) null else ml.optString("recording_label")
-                        val countsObj = ml.optJSONObject("counts")
+                        val ml = msg.optJSONObject("ml")
+                        val acts = msg.optJSONObject("actions")
+                        val recLbl = if (ml == null || ml.isNull("recording_label")) null else ml.optString("recording_label")
+                        val countsObj = ml?.optJSONObject("counts")
                         val countsMap = mutableMapOf<String, Int>()
                         if (countsObj != null) {
                             val keys = countsObj.keys()
@@ -266,14 +269,16 @@ class SeismicStreamer(
                                 countsMap[k] = countsObj.optInt(k, 0)
                             }
                         }
-                        val accPct = if (ml.isNull("cv_accuracy")) null else (ml.optDouble("cv_accuracy", 0.0) * 100.0).toInt()
+                        val accPct = if (ml == null || ml.isNull("cv_accuracy")) null else (ml.optDouble("cv_accuracy", 0.0) * 100.0).toInt()
                         _state.update {
                             it.copy(
                                 recordingLabel = recLbl,
                                 sampleCounts = if (countsMap.isNotEmpty()) countsMap else it.sampleCounts,
-                                canSaveDesk = ml.optBoolean("can_train", false),
-                                isDeskReady = ml.optBoolean("is_trained", false),
-                                deskAccuracyPct = accPct,
+                                canSaveDesk = ml?.optBoolean("can_train", it.canSaveDesk) ?: it.canSaveDesk,
+                                isDeskReady = ml?.optBoolean("is_trained", it.isDeskReady) ?: it.isDeskReady,
+                                deskAccuracyPct = accPct ?: it.deskAccuracyPct,
+                                actionsArmed = acts?.optBoolean("armed", it.actionsArmed) ?: it.actionsArmed,
+                                actionsIgnored = acts?.optBoolean("actions_ignored", it.actionsIgnored) ?: it.actionsIgnored,
                             )
                         }
                         return

@@ -1,11 +1,11 @@
 """
-Seismic Desk Pro — Background System Tray / Menu Bar Desktop App
-=================================================================
+Seismic Desk — Background System Tray Desktop App
+==================================================
 Runs the FastAPI + UDP + Zero-IP Discovery server silently in the background
 with a System Tray icon (Windows) / Menu Bar icon (macOS):
-  - Double-click / "Open Dashboard" -> opens http://localhost:8000
-  - Toggle PC/Mac Actions ON/OFF directly from tray
-  - Switch Action Profiles (Media, Presentation, Meetings, Developer) from tray
+  - Double-click / "Open Seismic Desk" -> opens http://localhost:8000
+  - Toggle Actions ON/OFF directly from tray
+  - Toggle Ignore Actions (Pause Desk) directly from tray
   - Optional "Launch at Windows Startup" registry toggle (no admin required)
   - Cleanly shuts down server & ports on Quit
 
@@ -22,14 +22,11 @@ import threading
 import time
 import webbrowser
 
-# Ensure sys.stdout / sys.stderr are never None in PyInstaller --noconsole mode
-# (uvicorn's default logger calls isatty() on stdout/stderr!)
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
-# Ensure project root is on sys.path when invoked as `python desktop/tray_app.py`
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -42,33 +39,59 @@ from server.main import app, get_lan_ip, hub
 
 IS_WINDOWS = platform.system() == "Windows"
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
-STARTUP_APP_NAME = "SeismicDeskPro"
+STARTUP_APP_NAME = "SeismicDesk"
 
 
-def create_tray_icon_image(size: int = 64) -> Image.Image:
-    """Draw a crisp glowing emerald/cyan Seismic Desk waveform badge."""
+def create_tray_icon_image(size: int = 256) -> Image.Image:
+    """Draw the Seismic Desk brand mark: Matte Carbon squircle + Signal Vermilion wave + Ivory core."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # Rounded dark navy tile
-    draw.rounded_rectangle([2, 2, size - 3, size - 3], radius=14, fill=(11, 18, 32, 255), outline=(52, 211, 153, 255), width=3)
+    s = size / 512.0
+    pad = max(1, int(16 * s))
+    rad = max(4, int(116 * s))
+    border_w = max(1, int(8 * s))
 
-    # Seismic pulse line
-    pts = [
-        (10, size // 2),
-        (20, size // 2),
-        (26, int(size * 0.22)),
-        (35, int(size * 0.78)),
-        (43, size // 2),
-        (54, size // 2),
+    # Matte carbon squircle
+    draw.rounded_rectangle(
+        [pad, pad, size - pad, size - pad],
+        radius=rad,
+        fill=(23, 22, 20, 255),
+        outline=(56, 52, 48, 255),
+        width=border_w,
+    )
+
+    # Subtle concentric seismic rings
+    cx, cy = size // 2, size // 2
+    ring_w = max(1, int(10 * s))
+    for r_base, alpha in [(184, 42), (118, 68)]:
+        r = int(r_base * s)
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(244, 241, 234, alpha), width=ring_w)
+
+    # Bold Signal Vermilion (#E04F26) seismic waveform
+    raw_pts = [
+        (68, 256),
+        (150, 256),
+        (194, 120),
+        (250, 392),
+        (304, 158),
+        (348, 256),
+        (444, 256),
     ]
-    draw.line(pts, fill=(56, 189, 248, 255), width=4, joint="curve")
-    draw.ellipse([23, int(size * 0.18), 29, int(size * 0.28)], fill=(52, 211, 153, 255))
+    pts = [(int(x * s), int(y * s)) for (x, y) in raw_pts]
+    line_w = max(2, int(34 * s))
+    cap_r = max(1, line_w // 2)
+    draw.line(pts, fill=(224, 79, 38, 255), width=line_w, joint="curve")
+    for (x, y) in pts:
+        draw.ellipse([x - cap_r, y - cap_r, x + cap_r, y + cap_r], fill=(224, 79, 38, 255))
+
+    # Warm alabaster focal dot
+    dot_r = max(2, int(22 * s))
+    draw.ellipse([cx - dot_r, cy - dot_r, cx + dot_r, cy + dot_r], fill=(244, 241, 234, 255))
     return img
 
 
 def get_startup_command() -> str:
-    """Command registered in Windows HKCU Run so Seismic Desk launches silently at login."""
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}" --minimized'
     pythonw = Path(sys.executable).with_name("pythonw.exe")
@@ -107,7 +130,7 @@ def toggle_windows_startup() -> bool:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Seismic Desk Pro — Background Desktop App")
+    parser = argparse.ArgumentParser(description="Seismic Desk — Background Desktop App")
     parser.add_argument("--port", type=int, default=8000, help="HTTP/WebSocket server port")
     parser.add_argument("--minimized", action="store_true", help="Start silently in tray without opening browser")
     args = parser.parse_args()
@@ -139,11 +162,9 @@ def main() -> None:
         hub.actions.update_config({"armed": not hub.actions.armed})
         icon.update_menu()
 
-    def make_profile_handler(pid: str):
-        def _handler(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-            hub.actions.update_config({"active_profile": pid})
-            icon.update_menu()
-        return _handler
+    def on_toggle_ignore(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        hub.actions.update_config({"actions_ignored": not hub.actions.actions_ignored})
+        icon.update_menu()
 
     def on_toggle_startup(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         toggle_windows_startup()
@@ -153,26 +174,20 @@ def main() -> None:
         server.should_exit = True
         icon.stop()
 
-    profile_items = [
-        pystray.MenuItem(
-            pdata["name"],
-            make_profile_handler(pid),
-            checked=lambda _it, p=pid: hub.actions.active_profile == p,
-            radio=True,
-        )
-        for pid, pdata in hub.actions.profiles.items()
-    ]
-
     menu_items = [
         pystray.MenuItem("Open Seismic Desk", on_open, default=True),
         pystray.MenuItem(f"Wi-Fi IP: {get_lan_ip()}", None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(
-            "Enable Desk Actions",
+            "Actions ON (Armed)",
             on_toggle_arm,
             checked=lambda _it: hub.actions.armed,
         ),
-        pystray.MenuItem("Active Profile", pystray.Menu(*profile_items)),
+        pystray.MenuItem(
+            "Ignore Actions (Pause Desk)",
+            on_toggle_ignore,
+            checked=lambda _it: hub.actions.actions_ignored,
+        ),
         pystray.Menu.SEPARATOR,
     ]
     if IS_WINDOWS:
@@ -186,9 +201,9 @@ def main() -> None:
     menu_items.append(pystray.MenuItem("Quit Seismic Desk", on_quit))
 
     icon = pystray.Icon(
-        "SeismicDeskPro",
+        "Seismic Desk",
         create_tray_icon_image(64),
-        title=f"Seismic Desk Pro ({get_lan_ip()})",
+        title=f"Seismic Desk ({get_lan_ip()})",
         menu=pystray.Menu(*menu_items),
     )
     icon.run()

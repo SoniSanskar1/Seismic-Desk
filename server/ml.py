@@ -25,7 +25,8 @@ from sklearn.preprocessing import StandardScaler
 
 from server.features import FEATURE_NAMES
 
-DEFAULT_LABELS: list[str] = ["left", "center", "right", "noise", "mug", "keys"]
+DEFAULT_LABELS: list[str] = ["left", "center", "right", "ignore"]
+ACTIONABLE_LABELS: list[str] = ["left", "center", "right"]
 MIN_SAMPLES_PER_CLASS = 3
 CONFIDENCE_THRESHOLD = 0.50
 MIN_PROB_MARGIN = 0.16
@@ -162,7 +163,14 @@ class DeskClassifier:
                 return
             loaded_samples = saved.get("samples", {})
             for lbl, vecs in loaded_samples.items():
-                self.samples[lbl] = list(vecs)
+                # Migrate legacy 'noise' -> 'ignore' and drop removed 'mug'/'keys' defaults
+                target_lbl = "ignore" if lbl == "noise" else lbl
+                if target_lbl in ("mug", "keys"):
+                    continue
+                if target_lbl in self.samples:
+                    self.samples[target_lbl].extend(list(vecs))
+                else:
+                    self.samples[target_lbl] = list(vecs)
             self.pipeline = saved.get("pipeline")
             self.classes = list(saved.get("classes", []))
             self.model_type = str(saved.get("model_type", "rf"))
@@ -199,8 +207,8 @@ class DeskClassifier:
 
     def ensure_label(self, label: str) -> str:
         clean = label.strip().lower().replace(" ", "_")[:24]
-        if not clean:
-            raise ValueError("Label cannot be empty")
+        if clean not in DEFAULT_LABELS:
+            raise ValueError("Supported classes are Left, Center, Right, and Ignore.")
         if clean not in self.samples:
             self.samples[clean] = []
         return clean

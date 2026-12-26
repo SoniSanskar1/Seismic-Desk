@@ -1,20 +1,20 @@
 """
-Seismic Desk — Cross-Platform PC Automation Controller (Windows & macOS)
-=========================================================================
+Seismic Desk — Windows PC Automation & Preset Controller
+=========================================================
 Supports:
-  - Full Windows AND macOS shortcut execution (auto-detects OS at runtime!)
-  - Multi-Tap Combo Mappings per zone/object (`left:1`, `left:2`, `center:2`, `center:3`, etc.)
-  - 30+ built-in categorized actions (Media, Presentation, Meetings, Productivity, System)
-  - Custom User Macros (Custom Hotkeys like `ctrl+shift+p` / `cmd+shift+p` OR Open URLs)
-  - 4 One-Click Action Profiles (Media & Daily, Presentation, Meetings, Developer)
-  - Safe-by-default ARM / DISARM switch + cooldown guard + live action history
+  - Actionable zones ONLY: Left Tap, Center Knock, Right Tap (each with 1x / 2x / 3x combos)
+  - Single built-in `Default` preset + user-created custom presets ("+ New Preset")
+  - Special `ignore_actions` action: toggles "Ignore Actions (Sleep Mode)" ON/OFF.
+    While ON, every other gesture/action is completely ignored until the exact
+    combo mapped to `ignore_actions` is triggered again!
+  - 28+ categorized Windows actions + Custom Hotkey / URL Macros
+  - Safe-by-default ARM / DISARM switch + cooldown guard + action history
 """
 
 from collections import deque
 import ctypes
 import json
 from pathlib import Path
-import platform
 import subprocess
 import time
 from typing import Any
@@ -25,141 +25,78 @@ import pyautogui
 pyautogui.PAUSE = 0.02
 pyautogui.FAILSAFE = True
 
-OS_SYSTEM = platform.system()
-IS_MAC = OS_SYSTEM == "Darwin"
-IS_WINDOWS = OS_SYSTEM == "Windows"
-PLATFORM_NAME = "macOS" if IS_MAC else ("Windows" if IS_WINDOWS else "Linux")
-MOD_KEY = "command" if IS_MAC else "ctrl"
-MOD_SYMBOL = "⌘" if IS_MAC else "Ctrl"
+ACTIONABLE_ZONES: tuple[str, ...] = ("left", "center", "right")
 
+BUILTIN_ACTIONS: list[dict[str, str]] = [
+    {"id": "none", "category": "None", "label": "— No Action —", "desc": "Do nothing"},
+    # Seismic Desk Control
+    {
+        "id": "ignore_actions",
+        "category": "Seismic Control",
+        "label": "Ignore Actions (Pause / Resume Desk)",
+        "desc": "Toggle sleep mode — ignores all other actions until repeated",
+    },
+    # Media
+    {"id": "playpause", "category": "Media", "label": "Play / Pause Media", "desc": "Toggle Spotify, YouTube, or media player"},
+    {"id": "volumemute", "category": "Media", "label": "Mute / Unmute Audio", "desc": "Toggle Windows system sound"},
+    {"id": "volumeup", "category": "Media", "label": "Volume Up (+6%)", "desc": "Raise Windows system volume"},
+    {"id": "volumedown", "category": "Media", "label": "Volume Down (-6%)", "desc": "Lower Windows system volume"},
+    {"id": "prevtrack", "category": "Media", "label": "Previous Track", "desc": "Skip to previous song"},
+    {"id": "nexttrack", "category": "Media", "label": "Next Track", "desc": "Skip to next song"},
+    # Presentation
+    {"id": "slide_next", "category": "Presentation", "label": "Next Slide (Right Arrow)", "desc": "Advance PowerPoint / Slides / PDF"},
+    {"id": "slide_prev", "category": "Presentation", "label": "Previous Slide (Left Arrow)", "desc": "Go back in PowerPoint / Slides / PDF"},
+    {"id": "slide_start", "category": "Presentation", "label": "Start Slideshow (F5)", "desc": "Enter full-screen presentation mode"},
+    {"id": "slide_black", "category": "Presentation", "label": "Blackout Slide (B)", "desc": "Pause audience view on a black screen"},
+    # Meetings & Calls
+    {"id": "meet_mute", "category": "Meetings", "label": "Google Meet Mute (Ctrl+D)", "desc": "Toggle mic in Google Meet"},
+    {"id": "meet_cam", "category": "Meetings", "label": "Google Meet Camera (Ctrl+E)", "desc": "Toggle webcam in Google Meet"},
+    {"id": "teams_mute", "category": "Meetings", "label": "Teams Mute (Ctrl+Shift+M)", "desc": "Toggle mic in Microsoft Teams"},
+    {"id": "zoom_mute", "category": "Meetings", "label": "Zoom Mute (Alt+A)", "desc": "Toggle mic in Zoom"},
+    {"id": "meet_hand", "category": "Meetings", "label": "Raise Hand (Ctrl+Alt+H)", "desc": "Raise / lower hand in Meet"},
+    # Productivity & Browser
+    {"id": "tab_next", "category": "Productivity", "label": "Next Browser Tab (Ctrl+Tab)", "desc": "Switch to next tab"},
+    {"id": "tab_prev", "category": "Productivity", "label": "Prev Browser Tab (Ctrl+Shift+Tab)", "desc": "Switch to previous tab"},
+    {"id": "switch_app", "category": "Productivity", "label": "Switch Window (Alt+Tab)", "desc": "Flip between active apps"},
+    {"id": "browser_refresh", "category": "Productivity", "label": "Refresh Page (F5)", "desc": "Reload active browser tab"},
+    {"id": "copy", "category": "Productivity", "label": "Copy (Ctrl+C)", "desc": "Copy current selection"},
+    {"id": "paste", "category": "Productivity", "label": "Paste (Ctrl+V)", "desc": "Paste from clipboard"},
+    {"id": "undo", "category": "Productivity", "label": "Undo (Ctrl+Z)", "desc": "Undo last edit"},
+    {"id": "emoji_picker", "category": "Productivity", "label": "Emoji Picker (Win+.)", "desc": "Open Windows emoji panel"},
+    # System & Apps
+    {"id": "show_desktop", "category": "System", "label": "Show Desktop (Win+D)", "desc": "Minimize / restore all windows"},
+    {"id": "task_view", "category": "System", "label": "Task View (Win+Tab)", "desc": "Overview of open windows"},
+    {"id": "screenshot", "category": "System", "label": "Snip Screenshot (Win+Shift+S)", "desc": "Open Windows Snipping Tool"},
+    {"id": "open_calc", "category": "System", "label": "Launch Calculator", "desc": "Open Windows Calculator"},
+    {"id": "open_notepad", "category": "System", "label": "Launch Notepad", "desc": "Open quick scratchpad"},
+    {"id": "lock_pc", "category": "System", "label": "Lock Windows PC", "desc": "Lock your workstation immediately"},
+]
 
-def _build_builtin_actions() -> list[dict[str, str]]:
-    """Build OS-aware action catalog with native shortcut hints for Windows or macOS."""
-    m = MOD_SYMBOL
-    return [
-        {"id": "none", "category": "None", "label": "— No Action —", "desc": "Do nothing"},
-        # Media
-        {"id": "playpause", "category": "Media", "label": "Play / Pause Media", "desc": "Toggle Spotify, YouTube, or media player"},
-        {"id": "volumemute", "category": "Media", "label": "Mute / Unmute Audio", "desc": f"Toggle {PLATFORM_NAME} system sound"},
-        {"id": "volumeup", "category": "Media", "label": "Volume Up (+6%)", "desc": f"Raise {PLATFORM_NAME} volume"},
-        {"id": "volumedown", "category": "Media", "label": "Volume Down (-6%)", "desc": f"Lower {PLATFORM_NAME} volume"},
-        {"id": "prevtrack", "category": "Media", "label": "Previous Track", "desc": "Skip to previous song"},
-        {"id": "nexttrack", "category": "Media", "label": "Next Track", "desc": "Skip to next song"},
-        # Presentation
-        {"id": "slide_next", "category": "Presentation", "label": "Next Slide (Right Arrow)", "desc": "Advance PowerPoint / Keynote / Slides"},
-        {"id": "slide_prev", "category": "Presentation", "label": "Previous Slide (Left Arrow)", "desc": "Go back in PowerPoint / Keynote / Slides"},
-        {"id": "slide_start", "category": "Presentation", "label": "Start Slideshow", "desc": "Enter full-screen presentation mode"},
-        {"id": "slide_black", "category": "Presentation", "label": "Blackout Slide (B)", "desc": "Pause audience view on a black screen"},
-        # Meetings & Calls
-        {"id": "meet_mute", "category": "Meetings", "label": f"Google Meet Mute ({m}+D)", "desc": "Toggle mic in Google Meet"},
-        {"id": "meet_cam", "category": "Meetings", "label": f"Google Meet Camera ({m}+E)", "desc": "Toggle webcam in Google Meet"},
-        {"id": "teams_mute", "category": "Meetings", "label": f"Teams Mute ({m}+Shift+M)", "desc": "Toggle mic in Microsoft Teams"},
-        {"id": "zoom_mute", "category": "Meetings", "label": "Zoom Mute (⌘+Shift+A)" if IS_MAC else "Zoom Mute (Alt+A)", "desc": "Toggle mic in Zoom"},
-        {"id": "meet_hand", "category": "Meetings", "label": f"Raise Hand ({m}+Alt+H)", "desc": "Raise / lower hand in Meet"},
-        # Productivity & Browser
-        {"id": "tab_next", "category": "Productivity", "label": "Next Browser Tab (Ctrl+Tab)", "desc": "Switch to next tab"},
-        {"id": "tab_prev", "category": "Productivity", "label": "Prev Browser Tab (Ctrl+Shift+Tab)", "desc": "Switch to previous tab"},
-        {"id": "switch_app", "category": "Productivity", "label": "Switch App (⌘+Tab)" if IS_MAC else "Switch Window (Alt+Tab)", "desc": "Flip between active apps"},
-        {"id": "browser_refresh", "category": "Productivity", "label": f"Refresh Page ({'⌘+R' if IS_MAC else 'F5'})", "desc": "Reload active browser tab"},
-        {"id": "copy", "category": "Productivity", "label": f"Copy ({m}+C)", "desc": "Copy current selection"},
-        {"id": "paste", "category": "Productivity", "label": f"Paste ({m}+V)", "desc": "Paste from clipboard"},
-        {"id": "undo", "category": "Productivity", "label": f"Undo ({m}+Z)", "desc": "Undo last edit"},
-        {"id": "emoji_picker", "category": "Productivity", "label": "Emoji Picker (⌃⌘Space)" if IS_MAC else "Emoji Picker (Win+.)", "desc": "Open system emoji picker"},
-        # System & Apps
-        {"id": "show_desktop", "category": "System", "label": "Show Desktop (Mission Control)" if IS_MAC else "Show Desktop (Win+D)", "desc": "Reveal desktop"},
-        {"id": "task_view", "category": "System", "label": "Mission Control" if IS_MAC else "Task View (Win+Tab)", "desc": "Overview of open windows"},
-        {"id": "screenshot", "category": "System", "label": "Screenshot (⌘+Shift+4)" if IS_MAC else "Snip Screenshot (Win+Shift+S)", "desc": "Capture screen region"},
-        {"id": "open_calc", "category": "System", "label": "Launch Calculator", "desc": f"Open {PLATFORM_NAME} Calculator"},
-        {"id": "open_notepad", "category": "System", "label": "Launch Notes" if IS_MAC else "Launch Notepad", "desc": "Open quick scratchpad"},
-        {"id": "lock_pc", "category": "System", "label": f"Lock {PLATFORM_NAME}", "desc": "Lock screen immediately"},
-    ]
-
-
-BUILTIN_ACTIONS: list[dict[str, str]] = _build_builtin_actions()
 BUILTIN_IDS: set[str] = {item["id"] for item in BUILTIN_ACTIONS}
 
-PRESET_PROFILES: dict[str, dict[str, Any]] = {
-    "media": {
-        "name": "Media & Daily",
-        "desc": "Music controls, volume combos, and quick screen lock",
-        "mappings": {
-            "left:1": "prevtrack",
-            "left:2": "volumedown",
-            "left:3": "volumemute",
-            "center:1": "none",       # Keeps wrist rests safe!
-            "center:2": "playpause",
-            "center:3": "show_desktop",
-            "right:1": "nexttrack",
-            "right:2": "volumeup",
-            "right:3": "screenshot",
-            "mug:1": "volumemute",
-            "keys:1": "lock_pc",
-        },
-    },
-    "presentation": {
-        "name": "Presentation Deck",
-        "desc": "Tap desk edges to control slides hands-free",
-        "mappings": {
-            "left:1": "slide_prev",
-            "left:2": "none",
-            "left:3": "none",
-            "center:1": "none",
-            "center:2": "slide_start",
-            "center:3": "slide_black",
-            "right:1": "slide_next",
-            "right:2": "none",
-            "right:3": "none",
-            "mug:1": "slide_black",
-            "keys:1": "lock_pc",
-        },
-    },
-    "meetings": {
-        "name": "Meetings & Calls",
-        "desc": "Instant mic mute, camera toggle, and hand raise on calls",
-        "mappings": {
-            "left:1": "volumedown",
-            "left:2": "meet_hand",
-            "left:3": "none",
-            "center:1": "none",
-            "center:2": "meet_mute",
-            "center:3": "meet_cam",
-            "right:1": "volumeup",
-            "right:2": "teams_mute",
-            "right:3": "none",
-            "mug:1": "volumemute",
-            "keys:1": "lock_pc",
-        },
-    },
-    "developer": {
-        "name": "Developer & Browser",
-        "desc": "Fast tab switching, app flipping, and quick screenshots",
-        "mappings": {
-            "left:1": "tab_prev",
-            "left:2": "undo",
-            "left:3": "none",
-            "center:1": "none",
-            "center:2": "switch_app",
-            "center:3": "screenshot",
-            "right:1": "tab_next",
-            "right:2": "browser_refresh",
-            "right:3": "open_calc",
-            "mug:1": "playpause",
-            "keys:1": "lock_pc",
-        },
-    },
+# Single clean Default preset (users create additional presets via "+ New Preset")
+DEFAULT_PRESET_MAPPINGS: dict[str, str] = {
+    "left:1": "prevtrack",
+    "left:2": "volumedown",
+    "left:3": "none",
+    "center:1": "none",             # Wrist-rest protection
+    "center:2": "playpause",
+    "center:3": "ignore_actions",   # 3x Center knocks pause/resume ALL other actions!
+    "right:1": "nexttrack",
+    "right:2": "volumeup",
+    "right:3": "none",
 }
 
 
-def _mac_osascript(script: str) -> None:
-    subprocess.Popen(["osascript", "-e", script])
+def empty_zone_mappings() -> dict[str, str]:
+    return {f"{z}:{n}": "none" for z in ACTIONABLE_ZONES for n in (1, 2, 3)}
 
 
-def execute_os_action(action_id: str, custom_actions: dict[str, dict[str, Any]] | None = None) -> bool:
-    """Execute one built-in or custom shortcut cross-platform (Windows & macOS)."""
-    if action_id == "none":
+def execute_windows_action(action_id: str, custom_actions: dict[str, dict[str, Any]] | None = None) -> bool:
+    """Execute one built-in or custom Windows shortcut synchronously (called in worker thread)."""
+    if action_id in ("none", "ignore_actions"):
         return False
 
-    # Custom user macro (hotkey or URL)
     if custom_actions and action_id in custom_actions:
         macro = custom_actions[action_id]
         kind = macro.get("kind")
@@ -172,8 +109,7 @@ def execute_os_action(action_id: str, custom_actions: dict[str, dict[str, Any]] 
             webbrowser.open(value)
             return True
         if kind == "hotkey":
-            raw_keys = [k.strip().lower() for k in value.split("+") if k.strip()]
-            keys = [("command" if k in ("cmd", "meta") else k) for k in raw_keys]
+            keys = [k.strip().lower() for k in value.split("+") if k.strip()]
             if not keys:
                 return False
             if len(keys) == 1:
@@ -183,140 +119,100 @@ def execute_os_action(action_id: str, custom_actions: dict[str, dict[str, Any]] 
             return True
         return False
 
-    # Media controls
     if action_id == "playpause":
-        if IS_MAC:
-            _mac_osascript('tell application "System Events" to key code 16')
-        else:
-            pyautogui.press("playpause")
+        pyautogui.press("playpause")
     elif action_id == "volumemute":
-        if IS_MAC:
-            _mac_osascript("set volume output muted (not (output muted of (get volume settings)))")
-        else:
-            pyautogui.press("volumemute")
+        pyautogui.press("volumemute")
     elif action_id == "volumeup":
-        if IS_MAC:
-            _mac_osascript("set volume output volume ((output volume of (get volume settings)) + 7)")
-        else:
-            pyautogui.press("volumeup", presses=3)
+        pyautogui.press("volumeup", presses=3)
     elif action_id == "volumedown":
-        if IS_MAC:
-            _mac_osascript("set volume output volume ((output volume of (get volume settings)) - 7)")
-        else:
-            pyautogui.press("volumedown", presses=3)
+        pyautogui.press("volumedown", presses=3)
     elif action_id == "prevtrack":
         pyautogui.press("prevtrack")
     elif action_id == "nexttrack":
         pyautogui.press("nexttrack")
-    # Presentation
     elif action_id == "slide_prev":
         pyautogui.press("left")
     elif action_id == "slide_next":
         pyautogui.press("right")
     elif action_id == "slide_start":
-        if IS_MAC:
-            pyautogui.hotkey("option", "command", "p")
-        else:
-            pyautogui.press("f5")
+        pyautogui.press("f5")
     elif action_id == "slide_black":
         pyautogui.press("b")
-    # Meetings
     elif action_id == "meet_mute":
-        pyautogui.hotkey(MOD_KEY, "d")
+        pyautogui.hotkey("ctrl", "d")
     elif action_id == "meet_cam":
-        pyautogui.hotkey(MOD_KEY, "e")
+        pyautogui.hotkey("ctrl", "e")
     elif action_id == "teams_mute":
-        pyautogui.hotkey(MOD_KEY, "shift", "m")
+        pyautogui.hotkey("ctrl", "shift", "m")
     elif action_id == "zoom_mute":
-        if IS_MAC:
-            pyautogui.hotkey("command", "shift", "a")
-        else:
-            pyautogui.hotkey("alt", "a")
+        pyautogui.hotkey("alt", "a")
     elif action_id == "meet_hand":
-        pyautogui.hotkey(MOD_KEY, "option" if IS_MAC else "alt", "h")
-    # Productivity
+        pyautogui.hotkey("ctrl", "alt", "h")
     elif action_id == "tab_next":
         pyautogui.hotkey("ctrl", "tab")
     elif action_id == "tab_prev":
         pyautogui.hotkey("ctrl", "shift", "tab")
     elif action_id == "switch_app":
-        pyautogui.hotkey("command" if IS_MAC else "alt", "tab")
+        pyautogui.hotkey("alt", "tab")
     elif action_id == "browser_refresh":
-        if IS_MAC:
-            pyautogui.hotkey("command", "r")
-        else:
-            pyautogui.press("f5")
+        pyautogui.press("f5")
     elif action_id == "copy":
-        pyautogui.hotkey(MOD_KEY, "c")
+        pyautogui.hotkey("ctrl", "c")
     elif action_id == "paste":
-        pyautogui.hotkey(MOD_KEY, "v")
+        pyautogui.hotkey("ctrl", "v")
     elif action_id == "undo":
-        pyautogui.hotkey(MOD_KEY, "z")
+        pyautogui.hotkey("ctrl", "z")
     elif action_id == "emoji_picker":
-        if IS_MAC:
-            pyautogui.hotkey("ctrl", "command", "space")
-        else:
-            pyautogui.hotkey("win", ".")
-    # System & Apps
+        pyautogui.hotkey("win", ".")
     elif action_id == "show_desktop":
-        if IS_MAC:
-            pyautogui.hotkey("command", "f3")
-        else:
-            pyautogui.hotkey("win", "d")
+        pyautogui.hotkey("win", "d")
     elif action_id == "task_view":
-        if IS_MAC:
-            pyautogui.hotkey("ctrl", "up")
-        else:
-            pyautogui.hotkey("win", "tab")
+        pyautogui.hotkey("win", "tab")
     elif action_id == "screenshot":
-        if IS_MAC:
-            pyautogui.hotkey("command", "shift", "4")
-        else:
-            pyautogui.hotkey("win", "shift", "s")
+        pyautogui.hotkey("win", "shift", "s")
     elif action_id == "open_calc":
-        subprocess.Popen(["open", "-a", "Calculator"] if IS_MAC else ["calc.exe"])
+        subprocess.Popen(["calc.exe"])
     elif action_id == "open_notepad":
-        subprocess.Popen(["open", "-a", "Notes"] if IS_MAC else ["notepad.exe"])
+        subprocess.Popen(["notepad.exe"])
     elif action_id == "lock_pc":
-        if IS_MAC:
-            subprocess.Popen(["pmset", "displaysleepnow"])
-        elif IS_WINDOWS:
-            ctypes.windll.user32.LockWorkStation()
-        else:
-            subprocess.Popen(["xdg-screensaver", "lock"])
+        ctypes.windll.user32.LockWorkStation()
     else:
         return False
     return True
 
 
-def normalize_combo_key(key: str) -> str:
-    """Ensure mapping keys follow `<label>:<taps>` format (auto-migrates legacy `left` -> `left:1`)."""
+def normalize_combo_key(key: str) -> str | None:
+    """Normalize `<zone>:<taps>` keys and restrict strictly to Left / Center / Right."""
     raw = key.strip().lower()
     if ":" in raw:
         lbl, cnt = raw.rsplit(":", 1)
+        lbl = lbl.strip()
         try:
             n = max(1, min(3, int(cnt)))
-            return f"{lbl.strip()}:{n}"
         except ValueError:
-            return f"{lbl.strip()}:1"
-    return f"{raw}:1"
+            n = 1
+    else:
+        lbl, n = raw, 1
+    if lbl not in ACTIONABLE_ZONES:
+        return None
+    return f"{lbl}:{n}"
 
 
 class ActionController:
-    """Manages profiles, multi-tap combo mappings, custom macros, safety arming, and history."""
+    """Manages presets, multi-tap combo mappings, Ignore Actions sleep gate, and custom macros."""
 
     def __init__(self, config_path: Path) -> None:
         self.config_path = config_path
-        self.armed: bool = False  # Always boots DISARMED for safety
+        self.armed: bool = False          # Starts DISARMED for safety on boot
+        self.actions_ignored: bool = False  # Toggled ONLY by a combo mapped to `ignore_actions`
         self.cooldown_ms: float = 450.0
-        self.active_profile: str = "media"
+        self.active_profile: str = "default"
         self.profiles: dict[str, dict[str, Any]] = {
-            pid: {
-                "name": p["name"],
-                "desc": p["desc"],
-                "mappings": dict(p["mappings"]),
+            "default": {
+                "name": "Default",
+                "mappings": dict(DEFAULT_PRESET_MAPPINGS),
             }
-            for pid, p in PRESET_PROFILES.items()
         }
         self.custom_actions: dict[str, dict[str, Any]] = {}
         self._last_fire_ms: float = 0.0
@@ -329,8 +225,8 @@ class ActionController:
     def mappings(self) -> dict[str, str]:
         prof = self.profiles.get(self.active_profile)
         if prof is None:
-            self.active_profile = "media"
-            prof = self.profiles["media"]
+            self.active_profile = "default"
+            prof = self.profiles["default"]
         return prof["mappings"]
 
     def _valid_action_ids(self) -> set[str]:
@@ -351,28 +247,54 @@ class ActionController:
             saved = json.loads(self.config_path.read_text(encoding="utf-8"))
             if isinstance(saved.get("custom_actions"), dict):
                 self.custom_actions = saved["custom_actions"]
-            if isinstance(saved.get("profiles"), dict):
-                for pid, pdata in saved["profiles"].items():
-                    if isinstance(pdata, dict) and isinstance(pdata.get("mappings"), dict):
-                        norm_map = {
-                            normalize_combo_key(k): str(v)
-                            for k, v in pdata["mappings"].items()
-                            if str(v) in self._valid_action_ids()
+
+            valid = self._valid_action_ids()
+            loaded_profiles = saved.get("profiles")
+            if isinstance(loaded_profiles, dict) and loaded_profiles:
+                # Only load presets that aren't legacy auto-seeded extra presets unless edited,
+                # or load `default` + any user-created presets cleanly.
+                legacy_extra = {"media", "presentation", "meetings", "developer"}
+                has_v2_default = "default" in loaded_profiles
+                if has_v2_default:
+                    self.profiles = {}
+                    for pid, pdata in loaded_profiles.items():
+                        if not isinstance(pdata, dict):
+                            continue
+                        norm_map = empty_zone_mappings()
+                        for k, v in (pdata.get("mappings") or {}).items():
+                            ck = normalize_combo_key(str(k))
+                            if ck and str(v) in valid:
+                                norm_map[ck] = str(v)
+                        self.profiles[pid] = {
+                            "name": str(pdata.get("name", pid.title())),
+                            "mappings": norm_map,
                         }
-                        if pid in self.profiles:
-                            self.profiles[pid]["mappings"].update(norm_map)
-                        else:
+                else:
+                    # Migrate legacy v1 config -> single clean Default preset
+                    for pid, pdata in loaded_profiles.items():
+                        if pid not in legacy_extra and isinstance(pdata, dict):
+                            norm_map = empty_zone_mappings()
+                            for k, v in (pdata.get("mappings") or {}).items():
+                                ck = normalize_combo_key(str(k))
+                                if ck and str(v) in valid:
+                                    norm_map[ck] = str(v)
                             self.profiles[pid] = {
-                                "name": str(pdata.get("name", pid)),
-                                "desc": str(pdata.get("desc", "Custom profile")),
+                                "name": str(pdata.get("name", pid.title())),
                                 "mappings": norm_map,
                             }
-            elif isinstance(saved.get("mappings"), dict):
-                for k, v in saved["mappings"].items():
-                    if str(v) in self._valid_action_ids():
-                        self.profiles["media"]["mappings"][normalize_combo_key(k)] = str(v)
-            if isinstance(saved.get("active_profile"), str) and saved["active_profile"] in self.profiles:
-                self.active_profile = saved["active_profile"]
+
+            if "default" not in self.profiles:
+                self.profiles["default"] = {
+                    "name": "Default",
+                    "mappings": dict(DEFAULT_PRESET_MAPPINGS),
+                }
+
+            saved_active = saved.get("active_profile")
+            if isinstance(saved_active, str) and saved_active in self.profiles:
+                self.active_profile = saved_active
+            else:
+                self.active_profile = "default"
+
             if isinstance(saved.get("cooldown_ms"), (int, float)):
                 self.cooldown_ms = float(max(150.0, min(5000.0, saved["cooldown_ms"])))
         except Exception as exc:
@@ -393,8 +315,38 @@ class ActionController:
             encoding="utf-8",
         )
 
+    def create_preset(self, name: str) -> dict[str, Any]:
+        clean_name = name.strip()[:28]
+        if not clean_name:
+            raise ValueError("Preset name cannot be empty.")
+        slug = "".join(c if c.isalnum() else "_" for c in clean_name.lower()).strip("_")[:20] or "preset"
+        pid = slug
+        if pid in self.profiles:
+            pid = f"{slug}_{int(time.time()) % 1000}"
+        # Start new preset with clean blank slots (keep center:3 -> ignore_actions handy)
+        new_map = empty_zone_mappings()
+        new_map["center:3"] = "ignore_actions"
+        self.profiles[pid] = {"name": clean_name, "mappings": new_map}
+        self.active_profile = pid
+        self._save()
+        return self.status()
+
+    def delete_preset(self, preset_id: str) -> dict[str, Any]:
+        pid = preset_id.strip().lower()
+        if pid == "default":
+            raise ValueError("Cannot delete the Default preset.")
+        if pid in self.profiles:
+            del self.profiles[pid]
+        if self.active_profile not in self.profiles:
+            self.active_profile = "default"
+        self._save()
+        return self.status()
+
     def max_mapped_taps(self, label: str) -> int:
+        """Return highest mapped tap count (1, 2, or 3) for `label` in the active preset."""
         clean = label.strip().lower()
+        if clean not in ACTIONABLE_ZONES:
+            return 1
         highest = 1
         for count in (3, 2):
             act = self.mappings.get(f"{clean}:{count}", "none")
@@ -403,10 +355,16 @@ class ActionController:
                 break
         return highest
 
+    def ignore_toggle_combos(self) -> list[str]:
+        """Return list of combo keys currently mapped to `ignore_actions` (e.g. ['center:3'])."""
+        return [k for k, v in self.mappings.items() if v == "ignore_actions"]
+
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         changed = False
         if "armed" in updates:
             self.armed = bool(updates["armed"])
+        if "actions_ignored" in updates:
+            self.actions_ignored = bool(updates["actions_ignored"])
         if "cooldown_ms" in updates:
             self.cooldown_ms = float(max(150.0, min(5000.0, float(updates["cooldown_ms"]))))
             changed = True
@@ -420,7 +378,7 @@ class ActionController:
             for raw_k, act_id in updates["mappings"].items():
                 ck = normalize_combo_key(str(raw_k))
                 clean_act = str(act_id).strip()
-                if clean_act in valid:
+                if ck and clean_act in valid:
                     self.mappings[ck] = clean_act
                     changed = True
         if changed:
@@ -459,11 +417,69 @@ class ActionController:
         return True
 
     def trigger_for_combo(self, label: str, tap_count: int = 1, *, dry_run: bool = False) -> dict[str, Any]:
+        """
+        Fire the Windows action mapped to `<label>:<tap_count>`.
+        Special behavior for `ignore_actions`:
+          - Works even when `actions_ignored` is True — toggling it back OFF!
+          - When `actions_ignored` is True, EVERY other action is silently skipped!
+        """
         clean = label.strip().lower()
         count = max(1, min(3, int(tap_count)))
         combo_key = f"{clean}:{count}"
+        if clean not in ACTIONABLE_ZONES:
+            return {
+                "fired": False,
+                "combo_key": combo_key,
+                "action_id": "none",
+                "action_label": "— No Action —",
+                "reason": "Non-actionable class",
+            }
+
         action_id = self.mappings.get(combo_key, "none")
         action_label = self._action_label(action_id)
+
+        # 1. Special `ignore_actions` toggle works ALWAYS (as long as not in cooldown)
+        if action_id == "ignore_actions":
+            now_ms = time.monotonic() * 1000.0
+            if not dry_run and (now_ms - self._last_fire_ms) < self.cooldown_ms:
+                return {
+                    "fired": False,
+                    "combo_key": combo_key,
+                    "action_id": action_id,
+                    "action_label": action_label,
+                    "reason": "Action cooldown",
+                }
+            if not dry_run:
+                self._last_fire_ms = now_ms
+            self.actions_ignored = not self.actions_ignored
+            state_lbl = "Ignore Actions: ON (Desk Paused)" if self.actions_ignored else "Ignore Actions: OFF (Desk Active)"
+            self.fired_count += 1
+            result = {
+                "fired": True,
+                "toggled_ignore": True,
+                "actions_ignored": self.actions_ignored,
+                "dry_run": dry_run,
+                "source_label": clean,
+                "tap_count": count,
+                "combo_key": combo_key,
+                "action_id": action_id,
+                "action_label": state_lbl,
+                "ts": int(time.time() * 1000),
+            }
+            self.last_action = result
+            self.history.appendleft(result)
+            return result
+
+        # 2. If Ignore Actions (Sleep Mode) is ON -> block ALL other actions!
+        if self.actions_ignored:
+            return {
+                "fired": False,
+                "blocked_by_ignore": True,
+                "combo_key": combo_key,
+                "action_id": action_id,
+                "action_label": action_label,
+                "reason": "Ignored (Desk Paused via Ignore Actions)",
+            }
 
         if action_id == "none":
             return {
@@ -480,7 +496,7 @@ class ActionController:
                 "combo_key": combo_key,
                 "action_id": action_id,
                 "action_label": action_label,
-                "reason": "Actions disarmed",
+                "reason": "PC Actions disarmed",
             }
 
         now_ms = time.monotonic() * 1000.0
@@ -495,7 +511,7 @@ class ActionController:
 
         if not dry_run:
             try:
-                ok = execute_os_action(action_id, self.custom_actions)
+                ok = execute_windows_action(action_id, self.custom_actions)
             except Exception as exc:
                 return {
                     "fired": False,
@@ -530,10 +546,30 @@ class ActionController:
         return result
 
     def test_action(self, action_id: str) -> dict[str, Any]:
+        """Directly test a built-in or custom Windows shortcut from the dashboard."""
+        if action_id == "ignore_actions":
+            self.actions_ignored = not self.actions_ignored
+            lbl = "Ignore Actions: ON (Desk Paused)" if self.actions_ignored else "Ignore Actions: OFF (Desk Active)"
+            res = {
+                "ok": True,
+                "fired": True,
+                "toggled_ignore": True,
+                "actions_ignored": self.actions_ignored,
+                "action_id": action_id,
+                "action_label": lbl,
+                "source_label": "manual_test",
+                "tap_count": 1,
+                "combo_key": "test:1",
+                "ts": int(time.time() * 1000),
+            }
+            self.last_action = res
+            self.history.appendleft(res)
+            return res
+
         if action_id not in self._valid_action_ids() or action_id == "none":
             return {"ok": False, "error": "Choose an action first"}
         try:
-            ok = execute_os_action(action_id, self.custom_actions)
+            ok = execute_windows_action(action_id, self.custom_actions)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
         res = {
@@ -554,12 +590,13 @@ class ActionController:
     def status(self) -> dict[str, Any]:
         full_catalog = list(BUILTIN_ACTIONS) + list(self.custom_actions.values())
         profile_summaries = [
-            {"id": pid, "name": p["name"], "desc": p["desc"]}
+            {"id": pid, "name": p["name"]}
             for pid, p in self.profiles.items()
         ]
         return {
-            "platform": PLATFORM_NAME,
             "armed": self.armed,
+            "actions_ignored": self.actions_ignored,
+            "ignore_toggle_combos": self.ignore_toggle_combos(),
             "cooldown_ms": self.cooldown_ms,
             "active_profile": self.active_profile,
             "profiles": profile_summaries,
