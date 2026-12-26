@@ -1,4 +1,4 @@
-﻿# Package separated Windows, macOS, and Android release artifacts + SHA256SUMS.txt
+# Package separated Windows, macOS, and Android release artifacts + SHA256SUMS.txt
 # Usage: .\desktop\package_release.ps1 -Version "2.0.0"
 
 param(
@@ -16,8 +16,8 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 # 1. Windows Release Artifacts
 $WinSetupSrc = Join-Path $Root "dist\Seismic Desk Setup.exe"
 $WinAppSrc = Join-Path $Root "dist\Seismic Desk.exe"
-if (-not (Test-Path $WinSetupSrc)) { throw "Missing $WinSetupSrc — run .\desktop\build_windows.ps1 first" }
-if (-not (Test-Path $WinAppSrc)) { throw "Missing $WinAppSrc — run .\desktop\build_windows.ps1 first" }
+if (-not (Test-Path $WinSetupSrc)) { throw "Missing $WinSetupSrc - run .\desktop\build_windows.ps1 first" }
+if (-not (Test-Path $WinAppSrc)) { throw "Missing $WinAppSrc - run .\desktop\build_windows.ps1 first" }
 
 $WinSetupDst = Join-Path $OutDir "SeismicDesk-Windows-Setup-v$Version.exe"
 $WinPortableDst = Join-Path $OutDir "SeismicDesk-Windows-Portable-v$Version.exe"
@@ -110,22 +110,23 @@ Turn any ordinary desk into a smart touch, tap-combo, and knock-controlled surfa
 ### Downloads by Platform
 
 #### Windows
-- **``SeismicDesk-Windows-Setup-v$Version.exe``** *(Recommended)* — Graphical installer that installs **Seismic Desk** into ``%LOCALAPPDATA%\Programs\Seismic Desk``, creates Start Menu & Desktop shortcuts, registers in Windows Installed Apps (with Uninstall), and keeps running silently in the **Windows System Tray** even when you close the app window.
-- **``SeismicDesk-Windows-Portable-v$Version.exe``** — Standalone portable desktop app (no install required).
+- **``SeismicDesk-Windows-Setup-v$Version.exe``** *(Recommended)* - Graphical installer that installs **Seismic Desk** into ``%LOCALAPPDATA%\Programs\Seismic Desk``, creates Start Menu & Desktop shortcuts, registers in Windows Installed Apps (with Uninstall), and keeps running silently in the **Windows System Tray** even when you close the app window.
+- **``SeismicDesk-Windows-Portable-v$Version.exe``** - Standalone portable desktop app (no install required).
 
 #### macOS
-- **``SeismicDesk-macOS-v$Version.zip``** — Unzip and double-click ``Launch Seismic Desk.command`` (or run ``./desktop/run_mac.sh``) to start the macOS Menu Bar app + local server.
+- **``SeismicDesk-macOS-v$Version.zip``** - Unzip and double-click ``Launch Seismic Desk.command`` (or run ``./desktop/run_mac.sh``) to start the macOS Menu Bar app + local server.
 
 #### Android
-- **``SeismicDesk-Android-v$Version.apk``** — Signed Release APK for Android 8.0+ (``minSdk 26``).
+- **``SeismicDesk-Android-v$Version.apk``** - Signed Release APK for Android 8.0+ (``minSdk 26``).
   - Includes **Zero-IP Wi-Fi Auto-Discovery**, **400+ Hz IMU + 48 kHz Dual-Mic** streaming, Foreground Service background running, Studio Light/Dark theme, and **60-Second Desk Calibration** right from your phone.
-  - **Verified In-App Updater:** Tap **↓ Update** in the app header to check GitHub Releases, verify both the **SHA-256 release checksum** (``SHA256SUMS.txt``) and the **Android Release Signing Certificate**, and install updates directly in-app.
+  - **Verified In-App Updater:** Tap **Update** in the app header to check GitHub Releases, verify both the **SHA-256 release checksum** (``SHA256SUMS.txt``) and the **Android Release Signing Certificate**, and install updates directly in-app.
 
 ### Highlights in v$Version
-- Studio Hardware UI redesign (Warm Alabaster Light & Matte Carbon Dark + theme switch) across Desktop & Android.
-- High-contrast **Actions ON / OFF** master switch + **Ignore Actions** pause/resume tap combo (default ``Center 3×``).
-- Single **Default** preset with **+ New Preset** builder and 1× / 2× / 3× multi-tap combo engine.
-- Focused 4-class calibration: **Left Tap**, **Center Knock**, **Right Tap**, and **Ignore** (keyboard/mouse/bumps).
+- **Full Portrait & Landscape Android UI:** Rotate freely on your desk with dedicated Portrait & Landscape layouts and a live Desk Angle Auto-Align strip.
+- **360-Degree Orientation-Free Desk Placement:** Automatically stores your phone heading (degrees) during calibration and de-rotates horizontal vibration, gyro, and dual-mic cues at any angle (Portrait, Landscape, 180 deg, or diagonal) - zero retraining and zero lost taps!
+- **Precision Multi-Tap (1x / 2x / 3x) Upgrade:** Added DSP early re-trigger (``95 ms``), tightened echo cooldown (``35 ms``), mid-capture timer guard, and combo-locked follow-up matching so fast and relaxed ``2x``/``3x`` knocks register cleanly.
+- **Reliable Ignore Actions (Pause / Resume):** Ignores non-toggle zones while paused, uses a forgiving resume window, syncs Windows System Tray toggles live, and adds a direct **RESUME** button in the Android paused banner.
+- **Verified In-App Updater:** Tap **Update** inside the Android app to download and verify future signed releases automatically.
 
 ### Verification (``SHA256SUMS.txt``)
 ``````

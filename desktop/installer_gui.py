@@ -20,7 +20,7 @@ from tkinter import messagebox
 import winreg
 
 APP_NAME = "Seismic Desk"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 PUBLISHER = "Seismic Desk"
 UNINSTALL_REG = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SeismicDesk"
 STARTUP_REG = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -169,7 +169,7 @@ def main() -> None:
     hdr.pack(fill="x")
     hdr.pack_propagate(False)
     tk.Label(hdr, text="Seismic Desk", fg="#F3EFE7", bg="#171614", font=("Segoe UI", 18, "bold")).place(x=22, y=14)
-    tk.Label(hdr, text="Smart Surface Windows Desktop App  •  v2.0", fg="#9A948A", bg="#171614", font=("Segoe UI", 9)).place(x=24, y=48)
+    tk.Label(hdr, text="Smart Surface Windows Desktop App  •  v2.1", fg="#9A948A", bg="#171614", font=("Segoe UI", 9)).place(x=24, y=48)
 
     body = tk.Frame(root, bg="#F4F1EA", padx=24, pady=18)
     body.pack(fill="both", expand=True)

@@ -583,7 +583,7 @@ async def lifespan(_app: FastAPI):
             disc_transport.close()
 
 
-app = FastAPI(title="Seismic Desk Pro", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="Seismic Desk", version="2.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
