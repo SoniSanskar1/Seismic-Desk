@@ -38,8 +38,8 @@ class DSPConfig:
     min_z_ratio: float = 0.30       # Allows far Left/Right side taps (which carry more X energy)
     pre_ms: float = 50.0            # History kept BEFORE trigger instant
     post_ms: float = 165.0          # Ringing captured AFTER trigger instant (fast & crisp!)
-    min_retrigger_ms: float = 65.0  # Earliest instant a fast follow-up tap can split cleanly
-    cooldown_ms: float = 25.0       # Tight echo guard: blocks tail bounce, catches instant 3x taps!
+    min_retrigger_ms: float = 95.0  # Blocks single-knock camera-bump bounce (50–85 ms), allows fast 10 taps/s!
+    cooldown_ms: float = 35.0       # Applied only if tail is still ringing at end of window
     ema_alpha: float = 0.03         # Slow baseline tracking rate (high-pass gravity/drift filter)
     snr_multiplier: float = 4.2     # Trigger must also beat (noise_floor * snr_multiplier)
 
@@ -230,33 +230,43 @@ class ImpactDetector:
 
         # 3. If currently recording an impact window, check for:
         #    (a) 411 Hz-safe Rapid Multi-Tap Early Re-Trigger:
-        #        Uses a TIME-BASED valley window (10–35 ms ago) instead of fixed sample count so
-        #        a 400+ Hz knock's 6–10 ms rising edge NEVER contaminates the quiet valley check!
-        #        When a fast 2nd/3rd tap arrives after the 1st tap settles (>= 65 ms), cleanly split
-        #        at the valley minimum so instant `tap-tap-tap` ALWAYS counts as 3/3!
+        #        - Uses a TIME-BASED quiet-valley window (12–38 ms ago) so a 400+ Hz rising edge
+        #          never poisons the valley check.
+        #        - Requires the desk to have GENUINELY settled below threshold (never scaling above
+        #          `effective_threshold * 0.85`!) so a strong Center knock's own ringing/bounce
+        #          NEVER self-retriggers as 2x!
+        #        - Requires a real fresh follow-up knock (>= 95 ms, >= 2.4x valley, AND >= 30% of
+        #          knock #1's peak) so tiny camera-bump bounces (15-20% of peak) are ignored while
+        #          real fast 2x/3x knocks split cleanly!
         #    (b) Normal post_ms window completion.
         if self._capturing:
             elapsed = now_ms - self._capture_start_ms
 
-            if elapsed >= 40.0:
+            if elapsed >= 55.0:
                 valley_pts = [
                     p for p in self._capture_samples
-                    if (now_ms - 35.0) <= p.t_ms <= (now_ms - 10.0)
+                    if (now_ms - 38.0) <= p.t_ms <= (now_ms - 12.0)
                 ]
                 if valley_pts:
                     valley_mag = float(np.mean([p.mag for p in valley_pts]))
-                    settle_cap = max(self.effective_threshold * 0.90, self._capture_peak_mag * 0.42)
-                    if valley_mag < settle_cap:
+                    valley_max = float(np.max([p.mag for p in valley_pts]))
+                    # Genuinely quiet valley: mean AND max must drop below threshold (never scales up on huge hits!)
+                    settle_cap = min(self.effective_threshold * 0.85, max(0.35, self._capture_peak_mag * 0.22))
+                    if valley_mag < settle_cap and valley_max < self.effective_threshold * 1.15:
                         self._valley_seen = True
 
+                    min_new_peak = max(
+                        self.effective_threshold * 1.25,
+                        valley_mag * 2.4,
+                        self._capture_peak_mag * 0.30,
+                    )
                     if (
                         self._valley_seen
                         and elapsed >= self.config.min_retrigger_ms
                         and len(self._capture_samples) >= 8
-                        and mag >= self.effective_threshold
-                        and mag >= valley_mag * 1.65
+                        and mag >= min_new_peak
                     ):
-                        # Split cleanly at the quietest sample in the recent 18 ms valley
+                        # Split cleanly at the quietest sample in the recent 22 ms valley
                         # so Knock 2's rising ramp stays in Knock 2, NOT Knock 1!
                         split_idx = len(self._capture_samples)
                         min_val = float("inf")
@@ -289,15 +299,15 @@ class ImpactDetector:
             if mag > self._capture_peak_mag:
                 self._capture_peak_mag = mag
             if elapsed >= self.config.post_ms and len(self._capture_samples) >= 8:
-                was_settled = self._valley_seen
+                tail_end = [p.mag for p in self._capture_samples if (now_ms - p.t_ms) <= 20.0]
+                end_quiet = bool(tail_end) and (float(np.max(tail_end)) < self.effective_threshold * 0.65)
                 event = self._finalize_window(ts_ms or int(time.time() * 1000), now_ms)
                 self._capturing = False
                 self._capture_samples = []
                 self._capture_peak_mag = 0.0
                 self._valley_seen = False
-                # If the knock already settled flat during the 165 ms window, zero blind cooldown
-                # is needed — eliminates the 165–190 ms dead zone where 2nd/3rd taps used to drop!
-                self._cooldown_until_ms = now_ms if was_settled else (now_ms + self.config.cooldown_ms)
+                # Zero blind cooldown if the desk is already quiet at 165 ms; brief echo guard if still ringing!
+                self._cooldown_until_ms = now_ms if end_quiet else (now_ms + self.config.cooldown_ms)
                 self._history.append(sample)
                 return (dx, dy, dz), event
             return (dx, dy, dz), None

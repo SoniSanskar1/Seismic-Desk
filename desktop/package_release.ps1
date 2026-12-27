@@ -122,10 +122,10 @@ Turn any ordinary desk into a smart touch, tap-combo, and knock-controlled surfa
   - **Verified In-App Updater:** Tap **Update** in the app header to check GitHub Releases, verify both the **SHA-256 release checksum** (``SHA256SUMS.txt``) and the **Android Release Signing Certificate**, and install updates directly in-app.
 
 ### Highlights in v$Version
-- **Native Desktop Left Sidebar UI (Windows & macOS):** Clean fixed sidebar navigation (**Desk**, **Actions**, **Calibrate**, **Signal Lab**, **Devices**, and a dedicated **Update** page that always stays labeled "Update" with a subtle notification dot when a newer version is available).
-- **Android Bottom Icon Navigation Bar + Dedicated Update Page:** Thumb-friendly bottom icon bar in Portrait (and slim left icon rail in Landscape) switching smoothly between **Desk**, **Calibrate**, and **Update & Preferences**, keeping the top bar clean and focused.
-- **Code-First Dedicated Pairing Screens:** Unpaired phones open directly to an 8-character IP-carrying code screen (``XXXX-XXXX``) and Windows opens to a matching code-entry screen — true multi-user isolation on shared Wi-Fi.
-- **Zero-Dead-Zone 411 Hz Multi-Tap (1x / 2x / 3x) + 360-Degree Orientation Auto-Alignment:** Instant ``tap-tap-tap`` and free Portrait/Landscape/any-angle phone placement with zero retraining.
+- **Single Center Knock Bounce Fix:** Eliminated false double-triggering on firm single Center knocks by tightening the DSP quiet-valley settle ceiling and raising the minimum re-trigger separation to ``95 ms`` while preserving instant ``1x`` / ``2x`` / ``3x`` multi-tap recognition.
+- **Multi-Version Jump In-App Updater (Windows & Android):** Updating from 2, 3, or more versions behind always scans published releases and jumps straight to the single latest version in one click, with SHA-256 verification and clean installer handoff.
+- **Native Desktop Left Sidebar UI & Android Bottom Icon Navigation Bar:** Dedicated **Update** page (cleanly showing Current Version, Available Version, Update Size, and Release Date) alongside **Desk**, **Actions**, **Calibrate**, **Signal Lab**, and **Devices**.
+- **Code-First Dedicated Pairing Screens:** Unpaired phones open directly to an 8-character IP-carrying code screen (``XXXX-XXXX``) and Windows opens to a matching code-entry screen for multi-user isolation on shared Wi-Fi.
 
 ### Verification (``SHA256SUMS.txt``)
 ``````

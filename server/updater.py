@@ -20,7 +20,7 @@ import threading
 from typing import Any
 import urllib.request
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.5.1"
 GITHUB_REPO = "SoniSanskar1/Seismic-Desk"
 UNINSTALL_REG = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SeismicDesk"
 
