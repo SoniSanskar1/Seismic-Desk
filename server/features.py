@@ -85,15 +85,66 @@ class AudioFrame:
 
 @dataclass
 class AudioRingBuffer:
-    """Keeps the most recent ~2 seconds of acoustic frames so impacts can fuse with sound."""
+    """
+    Keeps the most recent ~2 seconds of acoustic frames so impacts can fuse with sound.
 
-    _frames: deque[AudioFrame] = field(default_factory=lambda: deque(maxlen=120))
-    source: str | None = None
-    last_packet_time: float = 0.0
+    Source-Isolated Priority:
+      - Phone 48 kHz Dual-Mic (`redmi-dual-mic` / `redmi-mono-mic`) ALWAYS takes priority
+        over browser/laptop fallback mics whenever a phone packet arrived within 1.5 s.
+      - This prevents mono `laptop-mic` frames from ever mixing with or overwriting the
+        phone's stereo ITD/LR balance or desk-surface acoustic spectrum!
+    """
+
+    _phone_frames: deque[AudioFrame] = field(default_factory=lambda: deque(maxlen=120))
+    _fallback_frames: deque[AudioFrame] = field(default_factory=lambda: deque(maxlen=120))
+    phone_source: str | None = None
+    fallback_source: str | None = None
+    last_phone_packet_time: float = 0.0
+    last_fallback_packet_time: float = 0.0
+
+    @property
+    def _phone_active(self) -> bool:
+        return (time.monotonic() - self.last_phone_packet_time) < 1.5 and bool(self._phone_frames)
+
+    @property
+    def _fallback_active(self) -> bool:
+        return (time.monotonic() - self.last_fallback_packet_time) < 2.0 and bool(self._fallback_frames)
 
     @property
     def is_active(self) -> bool:
-        return (time.monotonic() - self.last_packet_time) < 2.0
+        return self._phone_active or self._fallback_active
+
+    @property
+    def source(self) -> str | None:
+        if self._phone_active:
+            return self.phone_source
+        if self._fallback_active:
+            return self.fallback_source
+        return None
+
+    @property
+    def last_packet_time(self) -> float:
+        return max(self.last_phone_packet_time, self.last_fallback_packet_time)
+
+    @last_packet_time.setter
+    def last_packet_time(self, value: float) -> None:
+        if value <= 0.0:
+            self.last_phone_packet_time = 0.0
+            self.last_fallback_packet_time = 0.0
+        else:
+            self.last_fallback_packet_time = value
+
+    def clear_source(self, source_name: str | None) -> None:
+        """Clear only the disconnecting audio channel so phone & laptop mics stay independent."""
+        if not source_name:
+            return
+        low = source_name.lower()
+        if "laptop" in low or "browser" in low:
+            self.last_fallback_packet_time = 0.0
+            self._fallback_frames.clear()
+        else:
+            self.last_phone_packet_time = 0.0
+            self._phone_frames.clear()
 
     def push(
         self,
@@ -108,26 +159,39 @@ class AudioRingBuffer:
         source: str = "mic",
     ) -> None:
         now = time.monotonic()
-        self.last_packet_time = now
-        self.source = source
-        self._frames.append(
-            AudioFrame(
-                t_ms=now * 1000.0,
-                rms=float(rms),
-                centroid_hz=float(centroid_hz),
-                low_ratio=float(low_ratio),
-                mid_ratio=float(mid_ratio),
-                high_ratio=float(high_ratio),
-                lr_diff=float(lr_diff),
-                itd_samples=float(itd_samples),
-            )
+        frame = AudioFrame(
+            t_ms=now * 1000.0,
+            rms=float(rms),
+            centroid_hz=float(centroid_hz),
+            low_ratio=float(low_ratio),
+            mid_ratio=float(mid_ratio),
+            high_ratio=float(high_ratio),
+            lr_diff=float(lr_diff),
+            itd_samples=float(itd_samples),
         )
+        low = str(source).lower()
+        is_fallback = ("laptop" in low) or ("browser" in low)
+        if is_fallback:
+            self.last_fallback_packet_time = now
+            self.fallback_source = source
+            self._fallback_frames.append(frame)
+        else:
+            self.last_phone_packet_time = now
+            self.phone_source = source
+            self._phone_frames.append(frame)
 
     def summarize_window(self, window_ms: float = 300.0) -> dict[str, Any]:
         """Extract fused audio features over the most recent `window_ms` matching the impact."""
-        if not self.is_active or not self._frames:
+        if self._phone_active:
+            buf = self._phone_frames
+            src = self.phone_source or "phone-mic"
+        elif self._fallback_active:
+            buf = self._fallback_frames
+            src = self.fallback_source or "laptop-mic"
+        else:
             return {
                 "audio_active": False,
+                "audio_source": None,
                 "audio_peak_rms": 0.0,
                 "audio_centroid_hz": 0.0,
                 "audio_low_ratio": 0.0,
@@ -138,14 +202,15 @@ class AudioRingBuffer:
             }
 
         cutoff = (time.monotonic() * 1000.0) - window_ms
-        recent = [f for f in self._frames if f.t_ms >= cutoff]
+        recent = [f for f in buf if f.t_ms >= cutoff]
         if not recent:
-            recent = [self._frames[-1]]
+            recent = [buf[-1]]
 
-        # Pick the loudest acoustic moment inside the 250–300 ms impact window
+        # Pick the loudest acoustic moment inside the 200–300 ms impact window
         loudest = max(recent, key=lambda f: f.rms)
         return {
             "audio_active": True,
+            "audio_source": src,
             "audio_peak_rms": round(loudest.rms, 4),
             "audio_centroid_hz": round(loudest.centroid_hz, 1),
             "audio_low_ratio": round(loudest.low_ratio, 3),

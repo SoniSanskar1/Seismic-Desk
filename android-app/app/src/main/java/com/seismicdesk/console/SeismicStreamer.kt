@@ -62,7 +62,7 @@ data class ConsoleUiState(
     val lastPredictionZone: String = "center",
     val lastConfidencePct: Int = 0,
     val lastActionText: String = "",
-    val statusMessage: String = "Lay phone landscape on desk & tap START",
+    val statusMessage: String = "Lay phone flat on desk & tap START",
     // Phone-side Desk Setup & Zero-IP Auto-Discovery state
     val recordingLabel: String? = null,
     val sampleCounts: Map<String, Int> = mapOf("left" to 0, "center" to 0, "right" to 0, "ignore" to 0),
@@ -94,9 +94,12 @@ class SeismicStreamer(
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val accelSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val gyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    // Prefer 6-axis GAME_ROTATION_VECTOR (Gyro + Accel, ZERO magnetometer!) so sliding the phone
+    // near monitors, laptops, metal desk frames, or mechanical keyboard steel plates NEVER causes
+    // magnetic compass drift or Left<->Right swaps!
     private val rotationSensor: Sensor? =
-        sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
     val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
 
@@ -252,9 +255,9 @@ class SeismicStreamer(
                     smoothYawCos = c
                     yawInitialized = true
                 } else {
-                    // Circular EMA keeps desk heading smooth & wrap-safe around 0°/360°
-                    smoothYawSin = 0.85 * smoothYawSin + 0.15 * s
-                    smoothYawCos = 0.85 * smoothYawCos + 0.15 * c
+                    // Snappy circular EMA keeps desk heading responsive (~150 ms) & wrap-safe around 0°/360°
+                    smoothYawSin = 0.72 * smoothYawSin + 0.28 * s
+                    smoothYawCos = 0.72 * smoothYawCos + 0.28 * c
                 }
                 var deg = Math.toDegrees(kotlin.math.atan2(smoothYawSin, smoothYawCos))
                 if (deg < 0.0) deg += 360.0

@@ -87,8 +87,11 @@ class SeismicHub:
         self._packet_times: deque[float] = deque()
         # Remember latest gyroscope reading so batched sensors stay aligned
         self.latest_gyro: tuple[float, float, float] = (0.0, 0.0, 0.0)
-        # Live phone compass heading on desk (0..360°) for orientation-free Portrait/Landscape/any-angle use
+        # Live magnetic-free phone heading on desk (0..360°) + session anchor for zero-drift 360° alignment
         self.latest_yaw_deg: float | None = None
+        self.session_yaw_anchor_deg: float | None = None
+        self._session_yaw_anchored: bool = False
+        self._flat_still_samples: int = 0
         # Synchronized Audio + DSP Detector + Multi-Desk ML + Multi-Tap Combos + PC Actions
         self.audio_buffer = AudioRingBuffer()
         self.detector = ImpactDetector(audio_buffer=self.audio_buffer)
@@ -115,13 +118,32 @@ class SeismicHub:
         return float(len(self._packet_times))
 
     @property
+    def active_reference_yaw_deg(self) -> float | None:
+        """Session-anchored gyro yaw (preferred) or saved desk yaw fallback."""
+        if self.session_yaw_anchor_deg is not None:
+            return self.session_yaw_anchor_deg
+        return self.classifier.reference_yaw_deg
+
+    @property
     def delta_yaw_deg(self) -> float:
-        """Signed rotation difference (current_yaw - saved_desk_yaw) in [-180°, +180°]."""
+        """Signed rotation difference (current_yaw - active_reference_yaw) in [-180°, +180°]."""
         cur = self.latest_yaw_deg
-        ref = self.classifier.reference_yaw_deg
+        ref = self.active_reference_yaw_deg
         if cur is None or ref is None:
             return 0.0
         return round(((cur - ref + 180.0) % 360.0) - 180.0, 1)
+
+    def lock_session_yaw(self, yaw_deg: float) -> None:
+        """Anchor the current magnetic-free gyro heading as 0° (Aligned) for this session."""
+        self.session_yaw_anchor_deg = round(float(yaw_deg) % 360.0, 1)
+        self._session_yaw_anchored = True
+        self._flat_still_samples = 0
+
+    def reset_session_yaw(self) -> None:
+        """Prepare to auto-anchor once the freshly connected phone rests flat on the desk."""
+        self.session_yaw_anchor_deg = None
+        self._session_yaw_anchored = False
+        self._flat_still_samples = 0
 
     def status_payload(self) -> dict[str, Any]:
         active = self.sensor_connected
@@ -136,7 +158,7 @@ class SeismicHub:
             "sample_rate_hz": float(len(self._packet_times)) if active else 0.0,
             "orientation": {
                 "current_yaw_deg": self.latest_yaw_deg if active else None,
-                "reference_yaw_deg": self.classifier.reference_yaw_deg,
+                "reference_yaw_deg": self.active_reference_yaw_deg,
                 "delta_yaw_deg": self.delta_yaw_deg if active else 0.0,
             },
             "pairing": self.pairing.status(include_pin=False),
@@ -186,6 +208,7 @@ class SeismicHub:
         if not was_connected or self.sensor_source != source:
             if not was_connected:
                 self.detector.reset_baseline()
+                self.reset_session_yaw()
             self.sensor_source = source
             self._last_broadcast_connected = True
             await self.broadcast(self.status_payload())
@@ -197,6 +220,7 @@ class SeismicHub:
             self._last_broadcast_connected = False
             self.sensor_source = None
             self._packet_times.clear()
+            self.reset_session_yaw()
             await self.broadcast(self.status_payload())
 
     async def _handle_combo_commit(self, commit_payload: dict[str, Any]) -> None:
@@ -231,6 +255,16 @@ class SeismicHub:
         hz = self.record_packet()
         if yaw_deg is not None:
             self.latest_yaw_deg = round(float(yaw_deg) % 360.0, 1)
+            # Auto-anchor magnetic-free GAME_ROTATION_VECTOR once freshly connected phone lies flat & still
+            # (~25 frames) so reconnects start cleanly at 0° (Aligned) without stale compass offset!
+            if not self._session_yaw_anchored:
+                gyro_norm = (gx * gx + gy * gy + gz * gz) ** 0.5
+                if abs(az) > 8.2 and gyro_norm < 0.25:
+                    self._flat_still_samples += 1
+                    if self._flat_still_samples >= 25:
+                        self.lock_session_yaw(self.latest_yaw_deg)
+                else:
+                    self._flat_still_samples = 0
         delta_yaw = self.delta_yaw_deg
         (dx, dy, dz), impact_event = self.detector.process_sample(
             ax=ax,
@@ -241,6 +275,7 @@ class SeismicHub:
             gz=gz,
             ts_ms=ts_ms,
             delta_yaw_deg=delta_yaw,
+            recording_ignore=(self.classifier.recording_label == "ignore"),
         )
         frame: dict[str, Any] = {
             "type": "sensor_frame",
@@ -275,7 +310,8 @@ class SeismicHub:
                     impact_event["recorded"] = {"label": lbl, "count": count}
                     status_changed = True
                 elif self.classifier.is_trained:
-                    pred = self.classifier.predict(vec)
+                    ori_mode = str(impact_event.get("fingerprint", {}).get("orientation_mode", "aligned"))
+                    pred = self.classifier.predict(vec, orientation_mode=ori_mode)
                     if pred is not None:
                         # Combo-Locked Follow-Up Matching:
                         # Tap #1 ALWAYS requires full strict ML confidence + OOD/Ignore filtering.
@@ -857,8 +893,9 @@ async def ml_record_start(request: Request) -> dict[str, Any]:
     body = await request.json()
     label = str(body.get("label", "")).strip()
     try:
-        # Auto-store the phone's initial desk heading (in degrees) on first calibration recording
-        if hub.classifier.reference_yaw_deg is None and hub.latest_yaw_deg is not None:
+        # Auto-anchor the phone's initial flat desk heading on calibration recording
+        if hub.latest_yaw_deg is not None and (not hub._session_yaw_anchored or hub.classifier.reference_yaw_deg is None):
+            hub.lock_session_yaw(hub.latest_yaw_deg)
             hub.classifier.set_reference_yaw(hub.latest_yaw_deg, save=False)
         clean = hub.classifier.start_recording(label)
     except ValueError as exc:
@@ -878,6 +915,7 @@ async def ml_orientation_lock(request: Request) -> dict[str, Any]:
     target_yaw = float(yaw) if isinstance(yaw, (int, float)) else hub.latest_yaw_deg
     if target_yaw is None:
         return {"ok": False, "error": "Connect the Android app first so the phone angle can be read."}
+    hub.lock_session_yaw(target_yaw)
     status = hub.classifier.set_reference_yaw(target_yaw, save=True)
     await hub.broadcast(hub.status_payload())
     return {"ok": True, "ml": status, "orientation": hub.status_payload()["orientation"]}
@@ -1077,6 +1115,7 @@ async def update_dsp_config(request: Request) -> dict[str, Any]:
 async def reset_dsp_baseline() -> dict[str, Any]:
     """Re-zero the server-side gravity/tilt baseline (Tare / Zero Flat)."""
     hub.detector.reset_baseline()
+    hub.reset_session_yaw()
     await hub.broadcast(hub.status_payload())
     return {"ok": True, "dsp": hub.detector.stats()}
 
@@ -1170,6 +1209,7 @@ async def sensor_socket(ws: WebSocket) -> None:
     hub.sensor_source = "unknown-sensor"
     hub._packet_times.clear()
     hub.detector.reset_baseline()
+    hub.reset_session_yaw()
     await hub.broadcast(hub.status_payload())
 
     try:
@@ -1225,6 +1265,7 @@ async def audio_socket(ws: WebSocket) -> None:
         return
     await ws.accept()
     was_active = hub.audio_buffer.is_active
+    last_src: str | None = None
     try:
         while True:
             raw_text = await ws.receive_text()
@@ -1233,6 +1274,7 @@ async def audio_socket(ws: WebSocket) -> None:
             except json.JSONDecodeError:
                 continue
 
+            last_src = str(pkt.get("source") or "browser-mic")
             hub.audio_buffer.push(
                 rms=float(pkt.get("rms", 0.0)),
                 centroid_hz=float(pkt.get("centroid_hz", 0.0)),
@@ -1241,7 +1283,7 @@ async def audio_socket(ws: WebSocket) -> None:
                 high_ratio=float(pkt.get("high_ratio", 0.0)),
                 lr_diff=float(pkt.get("lr_diff", 0.0)),
                 itd_samples=float(pkt.get("itd_samples", 0.0)),
-                source=str(pkt.get("source") or "browser-mic"),
+                source=last_src,
             )
             if not was_active:
                 was_active = True
@@ -1249,7 +1291,7 @@ async def audio_socket(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        hub.audio_buffer.last_packet_time = 0.0
+        hub.audio_buffer.clear_source(last_src)
         await hub.broadcast(hub.status_payload())
 
 

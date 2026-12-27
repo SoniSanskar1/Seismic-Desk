@@ -122,10 +122,10 @@ Turn any ordinary desk into a smart touch, tap-combo, and knock-controlled surfa
   - **Verified In-App Updater:** Tap **Update** in the app header to check GitHub Releases, verify both the **SHA-256 release checksum** (``SHA256SUMS.txt``) and the **Android Release Signing Certificate**, and install updates directly in-app.
 
 ### Highlights in v$Version
-- **Single Center Knock Bounce Fix:** Eliminated false double-triggering on firm single Center knocks by tightening the DSP quiet-valley settle ceiling and raising the minimum re-trigger separation to ``95 ms`` while preserving instant ``1x`` / ``2x`` / ``3x`` multi-tap recognition.
-- **Multi-Version Jump In-App Updater (Windows & Android):** Updating from 2, 3, or more versions behind always scans published releases and jumps straight to the single latest version in one click, with SHA-256 verification and clean installer handoff.
-- **Native Desktop Left Sidebar UI & Android Bottom Icon Navigation Bar:** Dedicated **Update** page (cleanly showing Current Version, Available Version, Update Size, and Release Date) alongside **Desk**, **Actions**, **Calibrate**, **Signal Lab**, and **Devices**.
-- **Code-First Dedicated Pairing Screens:** Unpaired phones open directly to an 8-character IP-carrying code screen (``XXXX-XXXX``) and Windows opens to a matching code-entry screen for multi-user isolation on shared Wi-Fi.
+- **Magnetic-Free 360-Degree Orientation & Top-Center Stability:** Switched Android yaw tracking to 6-axis ``TYPE_GAME_ROTATION_VECTOR`` (zero magnetometer interference near monitors, laptops, and mechanical keyboards) with flat-desk auto-anchoring so sliding the phone from Center to Top Center or rotating Horizontal <-> Vertical keeps Left/Right rock solid.
+- **2-Expert Position & Angle ML Engine:** Separates **Aligned Dual-Mic + Position-Invariant** inference (preserving full 48 kHz Stereo ITD strength across desk spots) from **Vertical-Safe IMU + Mono-Audio** inference (``±90°``), auto-upgrading existing desk profiles on startup with zero retraining required.
+- **Acoustic Mechanical Keyboard Rejection & Dual-Mic Priority Isolation:** Blocks bright keycap clacks and heavy spacebar thocks directly at the DSP gate (bypassed when recording ``Ignore``), isolates phone 48 kHz dual-mic audio from mono laptop-mic fallback, and tightens ``Ignore``-class vote protection.
+- **Showcase README & Real-Desk Telemetry:** Added real-desk sensor fusion graphs, 411 Hz bounce-guard / multi-tap diagrams, Mermaid architecture, and desktop + Android UI showcases.
 
 ### Verification (``SHA256SUMS.txt``)
 ``````

@@ -100,6 +100,7 @@ class ImpactDetector:
     _capture_samples: list[SamplePoint] = field(default_factory=list)
     _capture_peak_mag: float = 0.0
     _capture_delta_yaw_deg: float = 0.0
+    _capture_recording_ignore: bool = False
     _valley_seen: bool = False
     _trigger_index: int = 0
     _cooldown_until_ms: float = 0.0
@@ -167,6 +168,7 @@ class ImpactDetector:
         gz: float,
         ts_ms: int | None = None,
         delta_yaw_deg: float = 0.0,
+        recording_ignore: bool = False,
     ) -> tuple[tuple[float, float, float], dict[str, Any] | None]:
         """
         Process one raw 6-axis sensor packet.
@@ -289,6 +291,7 @@ class ImpactDetector:
                         self._capture_start_ms = now_ms
                         self._capture_peak_mag = mag
                         self._capture_delta_yaw_deg = delta_yaw_deg
+                        self._capture_recording_ignore = recording_ignore
                         self._valley_seen = False
                         self._was_handling_at_trigger = now_ms < self._handled_until_ms
                         self._capturing = True
@@ -332,6 +335,7 @@ class ImpactDetector:
             self._capture_start_ms = now_ms
             self._capture_peak_mag = mag
             self._capture_delta_yaw_deg = delta_yaw_deg
+            self._capture_recording_ignore = recording_ignore
             self._valley_seen = False
             self._was_handling_at_trigger = in_settle
             self._capturing = True
@@ -371,15 +375,46 @@ class ImpactDetector:
 
         duration_ms = float(samples[-1].t_ms - samples[0].t_ms) if len(samples) > 1 else 0.0
 
-        # Track rapid cadence of very soft hits (< 1.25 m/s^2) to catch mechanical keyboard typing bursts
-        # without ever blocking intentional 3x desk knocks (e.g. toggling Ignore Actions ON/OFF).
+        # Gather synchronized acoustic summary FIRST so DSP can fuse sound + vibration
+        # to reject bright mechanical-keyboard clacks & mouse clicks BEFORE they hit ML!
+        audio_summary = (
+            self.audio_buffer.summarize_window(window_ms=max(130.0, duration_ms + 25.0))
+            if self.audio_buffer is not None
+            else None
+        )
+        audio_active = bool(audio_summary and audio_summary.get("audio_active"))
+        audio_rms = float(audio_summary.get("audio_peak_rms", 0.0)) if audio_active else 0.0
+        audio_centroid = float(audio_summary.get("audio_centroid_hz", 0.0)) if audio_active else 0.0
+        audio_high = float(audio_summary.get("audio_high_ratio", 0.0)) if audio_active else 0.0
+
+        # Track rapid cadence of soft/medium hits (< 1.95 m/s^2) to catch mechanical keyboard typing bursts
+        # (including Spacebar/Enter) without EVER blocking intentional 1x / 2x / 3x desk knock combos!
         is_typing_burst = False
-        if peak_mag < 1.25:
+        if peak_mag < 1.95:
             self._recent_soft_hits.append(now_ms)
             while self._recent_soft_hits and (now_ms - self._recent_soft_hits[0]) > 1000.0:
                 self._recent_soft_hits.popleft()
-            if len(self._recent_soft_hits) >= 5:
+            if len(self._recent_soft_hits) >= 4:
                 is_typing_burst = True
+            elif len(self._recent_soft_hits) >= 3 and audio_active and audio_centroid >= 850.0:
+                is_typing_burst = True
+
+        # Acoustic Mechanical-Keyboard / Mouse-Click Rejection (real desk knocks are deep thuds:
+        # audio_centroid ~200-650 Hz & audio_high_ratio < 0.05; mechanical keys are ~1500-7500 Hz
+        # with audio_high_ratio 0.40-0.99!). Bypassed ONLY while user is explicitly recording 'ignore'.
+        is_keyboard_click = False
+        if (not self._capture_recording_ignore) and audio_active and audio_rms >= 0.010:
+            if (audio_high >= 0.30 and audio_centroid >= 1400.0 and peak_mag < 3.2):
+                is_keyboard_click = True
+            elif (audio_high >= 0.50 and audio_centroid >= 2200.0 and peak_mag < 4.8):
+                is_keyboard_click = True
+            elif (
+                peak_mag < 2.00
+                and crest_factor < 2.42
+                and z_dominance > 2.0
+                and (audio_centroid >= 700.0 or audio_high >= 0.06)
+            ):
+                is_keyboard_click = True
 
         # Noise Filter Decision Rules
         accepted = True
@@ -400,9 +435,12 @@ class ImpactDetector:
         elif z_dominance < self.config.min_z_ratio and peak_mag < 2.2:
             accepted = False
             reason = f"Horizontal bump / non-tap (Z-ratio {z_dominance:.2f} < {self.config.min_z_ratio:.2f})"
+        elif is_keyboard_click:
+            accepted = False
+            reason = f"Keyboard / click sound rejected ({audio_centroid:.0f} Hz, {int(audio_high * 100)}% high)"
         elif is_typing_burst:
             accepted = False
-            reason = f"Rapid typing burst ({len(self._recent_soft_hits)} soft hits in 1.1s)"
+            reason = f"Rapid typing burst ({len(self._recent_soft_hits)} soft hits in 1.0s)"
 
         if accepted:
             self.accepted_count += 1
@@ -412,25 +450,19 @@ class ImpactDetector:
         step = max(1, len(samples) // 120)
         trig_preview = self._trigger_index // step
 
-        # Extract full Vibration FFT + Synchronized Audio Fingerprint (34 ML features)
-        audio_summary = (
-            self.audio_buffer.summarize_window(window_ms=max(130.0, duration_ms + 20.0))
-            if self.audio_buffer is not None
-            else None
-        )
-        # Compensate dual-mic directional features (lr_diff, itd_samples) for phone yaw rotation:
-        #   - Flipped ~180° -> invert Left<->Right sign automatically!
-        #   - Rotated ~90° (Portrait vs Landscape) -> top/bottom mics point Front<->Back instead of
-        #     Left<->Right, so neutralize directional mic lag and let de-rotated IMU lead cleanly!
+        # Compensate dual-mic directional features (lr_diff, itd_samples) for phone yaw rotation
+        # and tag `orientation_mode` so the 2-Expert ML engine chooses Aligned vs Perpendicular model!
+        cos_d = math.cos(math.radians(self._capture_delta_yaw_deg)) if abs(self._capture_delta_yaw_deg) > 1.0 else 1.0
+        orientation_mode = "perpendicular" if abs(cos_d) < 0.50 else "aligned"
         if audio_summary and audio_summary.get("audio_active") and abs(self._capture_delta_yaw_deg) > 1.0:
-            cos_d = math.cos(math.radians(self._capture_delta_yaw_deg))
             audio_summary = dict(audio_summary)
-            if abs(cos_d) < 0.40:
+            if orientation_mode == "perpendicular":
                 audio_summary["audio_lr_diff"] = 0.0
                 audio_summary["audio_itd_samples"] = 0.0
             elif cos_d < 0.0:
                 audio_summary["audio_lr_diff"] = round(-float(audio_summary.get("audio_lr_diff", 0.0)), 3)
                 audio_summary["audio_itd_samples"] = round(-float(audio_summary.get("audio_itd_samples", 0.0)), 2)
+
         fingerprint = extract_fingerprint(
             dx=dx,
             dy=dy,
@@ -442,6 +474,8 @@ class ImpactDetector:
             trigger_index=self._trigger_index,
             audio_summary=audio_summary,
         )
+        fingerprint["orientation_mode"] = orientation_mode
+        fingerprint["delta_yaw_deg"] = round(self._capture_delta_yaw_deg, 1)
 
         event = {
             "type": "impact_event",
