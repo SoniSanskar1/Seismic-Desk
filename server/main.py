@@ -29,7 +29,7 @@ from server.dsp import ImpactDetector
 from server.features import AudioRingBuffer, FEATURE_NAMES
 from server.gestures import ComboGestureEngine
 from server.ml import DeskClassifier
-from server.pairing import PairingManager, is_localhost_ip
+from server.pairing import PAIR_UDP_PORT, PairingManager, is_localhost_ip
 from server.updater import APP_VERSION, DesktopUpdater
 
 import os
@@ -628,7 +628,7 @@ async def enforce_pairing_and_nocache(request: Request, call_next):
     """
     path = request.url.path
     client_host = request.client.host if request.client else None
-    public_api_paths = {"/api/health", "/api/network-info", "/api/pair", "/api/pair/verify"}
+    public_api_paths = {"/api/health", "/api/network-info", "/api/pair/complete", "/api/pair/verify"}
 
     if path.startswith("/api/") and path not in public_api_paths:
         token = request.headers.get("X-Seismic-Token") or request.query_params.get("token")
@@ -693,20 +693,96 @@ async def updater_install() -> dict[str, Any]:
     return await asyncio.to_thread(hub.updater.start_download_and_install)
 
 
-# ---------------- Multi-Device Wi-Fi Pairing Endpoints ----------------
+# ---------------- Multi-Device Wi-Fi Pairing Endpoints (Phone Code -> PC Claim) ----------------
 @app.get("/api/pairing/status")
-async def pairing_status(request: Request) -> dict[str, Any]:
-    """Return pairing status (includes 4-digit Pair PIN ONLY for localhost desktop UI)."""
-    host = request.client.host if request.client else None
-    return {"ok": True, "pairing": hub.pairing.status(include_pin=is_localhost_ip(host))}
+async def pairing_status() -> dict[str, Any]:
+    """Return pairing status and paired phone list."""
+    return {"ok": True, "pairing": hub.pairing.status()}
 
 
-@app.post("/api/pair")
-async def pair_device(request: Request) -> dict[str, Any]:
-    """Verify the 4-digit PIN shown on this computer and issue a persistent device token."""
+@app.post("/api/pairing/claim")
+async def pairing_claim(request: Request) -> dict[str, Any]:
+    """
+    Localhost-only: PC user enters the 8-character pairing code shown on their phone.
+    Decodes the phone's LAN IP directly from the code and sends signed UDP pairing claims
+    (both direct unicast to the decoded phone IP AND LAN broadcast fallback on port 5557)
+    until the phone responds on `/api/pair/complete` (typically < 150 ms!).
+    """
     body = await request.json()
-    res = hub.pairing.pair_device(
-        pin=str(body.get("pin", "")),
+    raw_code = str(body.get("code", "")).strip()
+    started = hub.pairing.start_claim(raw_code)
+    if not started.get("ok"):
+        return started
+
+    claim = started["claim"]
+    http_port = request.url.port or 8000
+    payload = json.dumps({
+        "type": "SEISMIC_PAIR_CLAIM",
+        "code": claim["code"],
+        "claim_nonce": claim["nonce"],
+        "server_id": hub.pairing.server_id,
+        "server_name": hub.pairing.server_name,
+        "host_ip": get_lan_ip(),
+        "http_port": http_port,
+        "udp_port": UDP_PORT,
+    }).encode("utf-8")
+
+    phone_ip = claim.get("phone_ip")
+
+    def _send_claim_packet() -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            # 1. Direct unicast to the phone IP decoded from the 8-char code (works even if Wi-Fi blocks broadcast!)
+            if phone_ip:
+                try:
+                    sock.sendto(payload, (phone_ip, PAIR_UDP_PORT))
+                except OSError:
+                    pass
+            # 2. LAN broadcast backup (covers multi-homed / non-RFC1918 networks)
+            try:
+                sock.sendto(payload, ("255.255.255.255", PAIR_UDP_PORT))
+            except OSError:
+                pass
+        finally:
+            sock.close()
+
+    # Transmit claim bursts and wait up to 10s for the matching phone to complete pairing
+    deadline = time.monotonic() + 10.0
+    next_send = 0.0
+    while time.monotonic() < deadline:
+        now = time.monotonic()
+        if now >= next_send:
+            await asyncio.to_thread(_send_claim_packet)
+            next_send = now + 0.45
+
+        pending = hub.pairing.get_pending_claim()
+        if pending and pending.get("completed") and pending.get("nonce") == claim["nonce"]:
+            return {
+                "ok": True,
+                "paired": True,
+                "device_name": pending.get("device_name") or "Android Phone",
+                "phone_ip": phone_ip,
+                "pairing": hub.pairing.status(),
+            }
+        await asyncio.sleep(0.10)
+
+    return {
+        "ok": False,
+        "error": (
+            f"No phone responded for code {claim['formatted']}. "
+            "Make sure both devices are on the same Wi-Fi and the code screen is open on your phone."
+        ),
+    }
+
+
+@app.post("/api/pair/complete")
+async def pair_complete(request: Request) -> dict[str, Any]:
+    """Called by the phone when it receives our UDP claim matching its active 8-char code."""
+    body = await request.json()
+    res = hub.pairing.complete_claim(
+        code=str(body.get("code", "")),
+        claim_nonce=str(body.get("claim_nonce", "")),
         device_id=str(body.get("device_id", "")),
         device_name=str(body.get("device_name", "Android Phone")),
     )
@@ -717,7 +793,7 @@ async def pair_device(request: Request) -> dict[str, Any]:
 
 @app.get("/api/pair/verify")
 async def pair_verify(request: Request) -> dict[str, Any]:
-    """Check whether a phone's saved token is paired with THIS computer."""
+    """Check whether a phone's saved token is still paired with THIS computer."""
     token = request.headers.get("X-Seismic-Token") or request.query_params.get("token")
     paired = hub.pairing.is_valid_token(token)
     return {
@@ -727,14 +803,6 @@ async def pair_verify(request: Request) -> dict[str, Any]:
         "server_id": hub.pairing.server_id,
         "server_name": hub.pairing.server_name,
     }
-
-
-@app.post("/api/pairing/rotate-pin")
-async def pairing_rotate_pin() -> dict[str, Any]:
-    """Generate a fresh 4-digit Pair PIN (localhost only)."""
-    hub.pairing.rotate_pin()
-    await hub.broadcast(hub.status_payload())
-    return {"ok": True, "pairing": hub.pairing.status(include_pin=True)}
 
 
 @app.post("/api/pairing/unpair")

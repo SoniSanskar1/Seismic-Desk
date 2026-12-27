@@ -122,10 +122,11 @@ Turn any ordinary desk into a smart touch, tap-combo, and knock-controlled surfa
   - **Verified In-App Updater:** Tap **Update** in the app header to check GitHub Releases, verify both the **SHA-256 release checksum** (``SHA256SUMS.txt``) and the **Android Release Signing Certificate**, and install updates directly in-app.
 
 ### Highlights in v$Version
-- **Multi-Device Shared Wi-Fi Isolation & Pairing:** Every computer gets a unique ``server_id`` and 4-digit **Pair PIN**. The Android app scans and lists ALL Seismic Desk computers on the Wi-Fi so each user pairs once with their own PC — blocking other phones on the same Wi-Fi across UDP, WebSockets, and API calls, and auto-reconnecting even if DHCP changes your laptop IP.
+- **Code-First Dedicated Pairing Screens (Phone & PC):** When unpaired, the Android app opens directly to a clean 8-character Pairing Code screen (``XXXX-XXXX``, carrying your phone's LAN IP + random secret) with zero clutter, and Windows opens to a matching Pairing Code entry screen. Once linked, both apps automatically transition into the full Seismic Desk Console!
+- **True Shared-Wi-Fi Multi-User Isolation:** User A's phone connects exclusively to User A's PC and User B's phone connects exclusively to User B's PC on the same Wi-Fi — all UDP, WebSocket, and API traffic is token-locked per paired device.
 - **Full Portrait & Landscape Android UI + 360-Degree Auto-Alignment:** Place your phone in Portrait, Landscape, 180 deg, or diagonal without retraining.
-- **Zero-Dead-Zone 411 Hz Multi-Tap (1x / 2x / 3x):** Time-based quiet-valley re-trigger detects instant ``tap-tap-tap`` cleanly from ``85 ms`` to ``400 ms`` spacing.
-- **Windows Setup Wizard + Minimal In-App Updaters:** Choose your custom install folder via Browse, and check/install SHA-256 verified updates directly inside both Windows and Android apps.
+- **Zero-Dead-Zone 411 Hz Multi-Tap (1x / 2x / 3x):** Instant ``tap-tap-tap`` detected cleanly from ``85 ms`` to ``400 ms`` spacing.
+- **Windows Setup Wizard + Minimal In-App Updaters:** Pick your install folder via Browse and install SHA-256 verified updates inside both Windows and Android apps.
 
 ### Verification (``SHA256SUMS.txt``)
 ``````

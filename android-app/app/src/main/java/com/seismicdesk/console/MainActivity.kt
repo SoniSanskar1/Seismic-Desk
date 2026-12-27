@@ -180,6 +180,21 @@ private fun SeismicConsoleScreen(
             .apply()
     }
 
+    fun clearActivePairing() {
+        SeismicForegroundService.stopService(context)
+        val next = pairedTokens.toMutableMap()
+        if (activeServerId.isNotBlank()) next.remove(activeServerId)
+        pairedTokens = next.toMap()
+        activeServerId = ""
+        activeServerName = ""
+        val json = JSONObject().apply { next.forEach { (k, v) -> put(k, v) } }.toString()
+        prefs.edit()
+            .putString("paired_tokens_json", json)
+            .putString("active_server_id", "")
+            .putString("active_server_name", "")
+            .apply()
+    }
+
     val ui by SeismicForegroundService.state.collectAsState()
 
     fun runWifiScan() {
@@ -187,34 +202,26 @@ private fun SeismicConsoleScreen(
         SeismicStreamer.discoverServers { list ->
             discoveredList = list
             isScanning = false
-            if (!ui.isStreaming && list.isNotEmpty()) {
-                // 1. Prefer an already-paired PC on this Wi-Fi (matches serverId even if IP changed!)
-                val matchedPaired = list.firstOrNull { it.serverId == activeServerId && pairedTokens.containsKey(it.serverId) }
-                    ?: list.firstOrNull { pairedTokens.containsKey(it.serverId) }
-                if (matchedPaired != null) {
-                    activeServerId = matchedPaired.serverId
-                    activeServerName = matchedPaired.hostName
-                    hostIp = matchedPaired.hostIp
+            // Silently refresh our paired PC's IP if Wi-Fi DHCP reassigned it (matches ONLY our saved serverId!)
+            if (!ui.isStreaming && activeServerId.isNotBlank() && pairedTokens.containsKey(activeServerId)) {
+                val mine = list.firstOrNull { it.serverId == activeServerId }
+                if (mine != null && mine.hostIp != hostIp) {
+                    hostIp = mine.hostIp
+                    activeServerName = mine.hostName
                     prefs.edit()
-                        .putString("active_server_id", matchedPaired.serverId)
-                        .putString("active_server_name", matchedPaired.hostName)
-                        .putString("host_ip", matchedPaired.hostIp)
+                        .putString("host_ip", mine.hostIp)
+                        .putString("active_server_name", mine.hostName)
                         .apply()
-                } else if (list.size == 1) {
-                    // Only one PC on Wi-Fi -> prefill its IP for convenience (user still pairs with 4-digit PIN)
-                    val only = list[0]
-                    activeServerId = only.serverId
-                    activeServerName = only.hostName
-                    hostIp = only.hostIp
-                    prefs.edit().putString("host_ip", only.hostIp).apply()
                 }
             }
         }
     }
 
-    // Multi-PC Wi-Fi Auto-Discovery + background update check on launch
+    // Background update check + paired-PC IP refresh on launch
     LaunchedEffect(Unit) {
-        runWifiScan()
+        if (activePairToken.isNotBlank()) {
+            runWifiScan()
+        }
         AppUpdater.checkLatestRelease(githubToken.ifBlank { null }).onSuccess { rel ->
             if (rel.isNewer) {
                 availableRelease = rel
@@ -222,16 +229,10 @@ private fun SeismicConsoleScreen(
         }
     }
 
-    // If the server rejects an unpaired connection (code 4401), automatically pop the 4-digit PIN dialog!
+    // If the PC unpairs this phone (code 4401), stop streaming and return cleanly to the Pairing Screen!
     LaunchedEffect(ui.pairingRejected) {
         if (ui.pairingRejected) {
-            SeismicForegroundService.stopService(context)
-            pairTarget = DiscoveredComputer(
-                serverId = activeServerId,
-                hostIp = hostIp.trim(),
-                hostName = activeServerName.ifBlank { hostIp.trim() },
-                pairingRequired = true,
-            )
+            clearActivePairing()
         }
     }
 
@@ -280,6 +281,40 @@ private fun SeismicConsoleScreen(
         }
     }
 
+    // Screen 1: Dedicated Full-Screen Pairing Code Screen FIRST (no other app UI until paired!)
+    if (activePairToken.isBlank()) {
+        PhonePairingGateScreen(
+            deviceId = deviceId,
+            deviceName = deviceName,
+            palette = palette,
+            isDark = isDark,
+            availableRelease = availableRelease,
+            onToggleTheme = onToggleTheme,
+            onOpenUpdate = { showUpdateDialog = true },
+            onPaired = { info ->
+                savePairedToken(info.serverId, info.serverName, info.hostIp, info.token)
+                startStreamingWithPermissions(targetIp = info.hostIp, targetToken = info.token)
+            },
+        )
+        if (showUpdateDialog) {
+            UpdateAppDialog(
+                palette = palette,
+                initialRelease = availableRelease,
+                githubToken = githubToken,
+                onSaveToken = { newToken ->
+                    githubToken = newToken
+                    prefs.edit().putString("github_token", newToken).apply()
+                },
+                onReleaseFound = { rel ->
+                    if (rel.isNewer) availableRelease = rel
+                },
+                onDismiss = { showUpdateDialog = false }
+            )
+        }
+        return
+    }
+
+    // Screen 2: Full Seismic Desk App (shown automatically once paired with your PC!)
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -439,6 +474,7 @@ private fun SeismicConsoleScreen(
                     hostIp = hostIp,
                     pairToken = activePairToken,
                     activeServerId = activeServerId,
+                    activeServerName = activeServerName,
                     pairedTokens = pairedTokens,
                     discoveredList = discoveredList,
                     isScanning = isScanning,
@@ -446,23 +482,7 @@ private fun SeismicConsoleScreen(
                     palette = palette,
                     onHostChange = { hostIp = it },
                     onScanClick = { runWifiScan() },
-                    onSelectComputer = { pc ->
-                        activeServerId = pc.serverId
-                        activeServerName = pc.hostName
-                        hostIp = pc.hostIp
-                        prefs.edit().putString("host_ip", pc.hostIp).apply()
-                        if (pc.pairingRequired && !pairedTokens.containsKey(pc.serverId)) {
-                            pairTarget = pc
-                        }
-                    },
-                    onOpenPairDialog = {
-                        pairTarget = DiscoveredComputer(
-                            serverId = activeServerId,
-                            hostIp = hostIp.trim(),
-                            hostName = activeServerName.ifBlank { hostIp.trim() },
-                            pairingRequired = true,
-                        )
-                    },
+                    onSwitchPc = { clearActivePairing() },
                 )
             } else {
                 CalibrateTabContent(
@@ -589,6 +609,7 @@ private fun ColumnScope.LiveTabContent(
     hostIp: String,
     pairToken: String,
     activeServerId: String,
+    activeServerName: String,
     pairedTokens: Map<String, String>,
     discoveredList: List<DiscoveredComputer>,
     isScanning: Boolean,
@@ -596,8 +617,7 @@ private fun ColumnScope.LiveTabContent(
     palette: StudioPalette,
     onHostChange: (String) -> Unit,
     onScanClick: () -> Unit,
-    onSelectComputer: (DiscoveredComputer) -> Unit,
-    onOpenPairDialog: () -> Unit,
+    onSwitchPc: () -> Unit,
 ) {
     if (isPortrait) {
         Column(
@@ -612,15 +632,9 @@ private fun ColumnScope.LiveTabContent(
                 ui = ui,
                 hostIp = hostIp,
                 pairToken = pairToken,
-                activeServerId = activeServerId,
-                pairedTokens = pairedTokens,
-                discoveredList = discoveredList,
-                isScanning = isScanning,
+                activeServerName = activeServerName,
                 palette = palette,
-                onHostChange = onHostChange,
-                onScanClick = onScanClick,
-                onSelectComputer = onSelectComputer,
-                onOpenPairDialog = onOpenPairDialog,
+                onSwitchPc = onSwitchPc,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -635,15 +649,9 @@ private fun ColumnScope.LiveTabContent(
                 ui = ui,
                 hostIp = hostIp,
                 pairToken = pairToken,
-                activeServerId = activeServerId,
-                pairedTokens = pairedTokens,
-                discoveredList = discoveredList,
-                isScanning = isScanning,
+                activeServerName = activeServerName,
                 palette = palette,
-                onHostChange = onHostChange,
-                onScanClick = onScanClick,
-                onSelectComputer = onSelectComputer,
-                onOpenPairDialog = onOpenPairDialog,
+                onSwitchPc = onSwitchPc,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             LiveSurfaceCard(
@@ -660,15 +668,9 @@ private fun ConnectionAndAngleCard(
     ui: ConsoleUiState,
     hostIp: String,
     pairToken: String,
-    activeServerId: String,
-    pairedTokens: Map<String, String>,
-    discoveredList: List<DiscoveredComputer>,
-    isScanning: Boolean,
+    activeServerName: String,
     palette: StudioPalette,
-    onHostChange: (String) -> Unit,
-    onScanClick: () -> Unit,
-    onSelectComputer: (DiscoveredComputer) -> Unit,
-    onOpenPairDialog: () -> Unit,
+    onSwitchPc: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -685,75 +687,47 @@ private fun ConnectionAndAngleCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("YOUR COMPUTER", color = palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (pairToken.isNotBlank()) "Paired ✓" else "Pair PIN",
-                        color = if (pairToken.isNotBlank()) palette.ok else palette.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable(enabled = !ui.isStreaming) { onOpenPairDialog() }
-                    )
-                    Text(
-                        text = if (isScanning) "Scanning…" else "Scan Wi-Fi",
-                        color = palette.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable(enabled = !ui.isStreaming && !isScanning) { onScanClick() }
-                    )
-                }
+                Text("PAIRED COMPUTER", color = palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Switch PC",
+                    color = palette.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onSwitchPc() }
+                )
             }
 
-            OutlinedTextField(
-                value = hostIp,
-                onValueChange = { if (!ui.isStreaming) onHostChange(it) },
-                singleLine = true,
-                enabled = !ui.isStreaming,
-                modifier = Modifier.fillMaxWidth(),
-                textStyle = LocalTextStyle.current.copy(
-                    color = palette.ink,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 14.sp
-                )
-            )
-
-            // Discovered Computers on Same Wi-Fi (tap YOUR PC to select/pair!)
-            if (discoveredList.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    discoveredList.take(4).forEach { pc ->
-                        val isPaired = pairedTokens.containsKey(pc.serverId)
-                        val isSelected = pc.hostIp == hostIp && (activeServerId.isBlank() || activeServerId == pc.serverId)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) palette.okBg else palette.surfaceAlt)
-                                .border(
-                                    1.dp,
-                                    if (isSelected) palette.ok else palette.border,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .clickable(enabled = !ui.isStreaming) { onSelectComputer(pc) }
-                                .padding(horizontal = 9.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${pc.hostName} (${pc.hostIp})",
-                                color = palette.ink,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                            Text(
-                                text = if (isPaired) "PAIRED" else "PAIR",
-                                color = if (isPaired) palette.ok else palette.accent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.okBg)
+                    .border(1.dp, palette.ok, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = activeServerName.ifBlank { "My PC" },
+                        color = palette.ink,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = hostIp,
+                        color = palette.muted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
+                Text(
+                    text = if (ui.serverConnected) "LINKED" else "PAIRED",
+                    color = palette.ok,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace
+                )
             }
 
             // Orientation Auto-Align Strip (works in Portrait, Landscape, or ANY angle!)
@@ -1080,6 +1054,146 @@ private fun CalibrateClassCard(
             contentPadding = PaddingValues(0.dp)
         ) {
             Text(if (isRec) "STOP" else "RECORD", color = if (isRec) Color.White else palette.surface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun PhonePairingGateScreen(
+    deviceId: String,
+    deviceName: String,
+    palette: StudioPalette,
+    isDark: Boolean,
+    availableRelease: ReleaseInfo?,
+    onToggleTheme: () -> Unit,
+    onOpenUpdate: () -> Unit,
+    onPaired: (PairedHostInfo) -> Unit,
+) {
+    val context = LocalContext.current
+    var pairCode by remember { mutableStateOf(PhonePairHost.generatePairCode()) }
+    var statusText by remember { mutableStateOf("Waiting for your PC on Wi-Fi…") }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    DisposableEffect(pairCode) {
+        statusText = "Waiting for your PC on Wi-Fi…"
+        val handle = PhonePairHost.startListening(
+            context = context,
+            expectedCode = pairCode,
+            deviceId = deviceId,
+            deviceName = deviceName,
+            onStatus = { msg -> mainHandler.post { statusText = msg } },
+            onPaired = { info -> mainHandler.post { onPaired(info) } },
+        )
+        onDispose { handle.stop() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bg)
+            .padding(18.dp)
+    ) {
+        // Minimal top-right Update & Theme pills only (zero main app UI!)
+        Row(
+            modifier = Modifier.align(Alignment.TopEnd),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (availableRelease != null) palette.accent.copy(alpha = 0.14f) else palette.surface)
+                    .border(1.dp, if (availableRelease != null) palette.accent else palette.border, RoundedCornerShape(9.dp))
+                    .clickable { onOpenUpdate() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = if (availableRelease != null) "↓ v${availableRelease.version}" else "↓ Update",
+                    color = if (availableRelease != null) palette.accent else palette.ink,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.surface)
+                    .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                    .clickable { onToggleTheme() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = if (isDark) "☀ Light" else "☾ Dark",
+                    color = palette.ink,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Centered Clean Pairing Card
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+                .padding(22.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Seismic Desk", color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "Enter this code in Seismic Desk on your PC to connect",
+                    color = palette.muted,
+                    fontSize = 12.sp
+                )
+            }
+
+            // Big High-Contrast 8-Character IP-Carrying Code Box
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.surfaceAlt)
+                    .border(2.dp, palette.accent, RoundedCornerShape(14.dp))
+                    .padding(vertical = 18.dp, horizontal = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = pairCode,
+                    color = palette.accent,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 3.sp
+                )
+            }
+
+            Button(
+                onClick = { pairCode = PhonePairHost.generatePairCode() },
+                colors = ButtonDefaults.buttonColors(containerColor = palette.ink),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().height(42.dp)
+            ) {
+                Text("Generate New Code", color = palette.surface, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(palette.ok)
+                )
+                Text(statusText, color = palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

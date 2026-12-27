@@ -92,14 +92,23 @@ const audioDot = document.getElementById("audioDot");
 const audioStatusText = document.getElementById("audioStatusText");
 const chipHz = document.getElementById("chipHz");
 const chipDeskStatus = document.getElementById("chipDeskStatus");
+const appShell = document.getElementById("appShell");
+const pairGateScreen = document.getElementById("pairGateScreen");
+const gateCodeInput = document.getElementById("gateCodeInput");
+const btnGateConnect = document.getElementById("btnGateConnect");
+const gateStatusText = document.getElementById("gateStatusText");
+const gatePcName = document.getElementById("gatePcName");
+const btnSkipPairGate = document.getElementById("btnSkipPairGate");
+
 const chipAngle = document.getElementById("chipAngle");
 const btnLockAngle = document.getElementById("btnLockAngle");
 const btnPairModal = document.getElementById("btnPairModal");
 const pairModal = document.getElementById("pairModal");
 const btnClosePairModal = document.getElementById("btnClosePairModal");
 const pairServerName = document.getElementById("pairServerName");
-const pairPinDigits = document.getElementById("pairPinDigits");
-const btnRotatePin = document.getElementById("btnRotatePin");
+const modalCodeInput = document.getElementById("modalCodeInput");
+const btnModalConnect = document.getElementById("btnModalConnect");
+const modalPairStatus = document.getElementById("modalPairStatus");
 const chkRequirePairing = document.getElementById("chkRequirePairing");
 const pairedCountBadge = document.getElementById("pairedCountBadge");
 const pairedDevicesList = document.getElementById("pairedDevicesList");
@@ -1276,23 +1285,45 @@ btnStartDesktopUpdate.addEventListener("click", async () => {
 // Silent background check shortly after launch
 setTimeout(() => checkDesktopUpdate(true), 2500);
 
-// ---------------- Multi-Device Wi-Fi Pairing UI ----------------
-let cachedPairPin = "----";
+// ---------------- Multi-Device Wi-Fi Pairing UI (Full-Screen Gate + Modal) ----------------
+let pairGateDismissed = false;
+
+function formatPairCodeInput(inputEl) {
+  const clean = inputEl.value.toUpperCase().replace(/[^ABCDEFGHJKLMNPQRSTUVWXYZ23456789]/g, "").slice(0, 8);
+  inputEl.value = clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+}
+gateCodeInput.addEventListener("input", () => formatPairCodeInput(gateCodeInput));
+modalCodeInput.addEventListener("input", () => formatPairCodeInput(modalCodeInput));
+
+function updatePairGateVisibility(p) {
+  const needGate = !!(p && p.require_pairing !== false && (p.paired_count || 0) === 0 && !pairGateDismissed);
+  pairGateScreen.classList.toggle("hidden", !needGate);
+  appShell.classList.toggle("hidden", needGate);
+  if (!needGate) {
+    requestAnimationFrame(resizeAllCanvases);
+  }
+}
 
 function renderPairingState(p) {
   if (!p) return;
-  if (p.pair_pin) cachedPairPin = p.pair_pin;
   const req = p.require_pairing !== false;
   const cnt = p.paired_count || 0;
+  const devs = p.devices || [];
+
   pairServerName.textContent = p.server_name || "this computer";
-  pairPinDigits.textContent = cachedPairPin;
+  gatePcName.textContent = `PC: ${p.server_name || "Seismic Desk"}`;
   chkRequirePairing.checked = req;
   pairedCountBadge.textContent = `${cnt} paired`;
-  btnPairModal.textContent = req ? `PIN: ${cachedPairPin}${cnt ? ` (${cnt})` : ""}` : "Wi-Fi: Open";
+  if (cnt > 0) {
+    btnPairModal.textContent = `Paired: ${devs[0]?.name || `${cnt} device`}`;
+  } else {
+    btnPairModal.textContent = req ? "Pair Phone" : "Wi-Fi: Open";
+  }
 
-  const devs = p.devices || [];
+  updatePairGateVisibility(p);
+
   if (!devs.length) {
-    pairedDevicesList.innerHTML = `<div class="empty">No phones paired yet. Enter PIN <strong>${cachedPairPin}</strong> in the Android app.</div>`;
+    pairedDevicesList.innerHTML = `<div class="empty">No phones paired yet. Enter your phone's 8-character code above.</div>`;
   } else {
     pairedDevicesList.innerHTML = devs
       .map(
@@ -1307,12 +1338,67 @@ function renderPairingState(p) {
     pairedDevicesList.querySelectorAll("[data-unpair-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const res = await postJson("/api/pairing/unpair", { device_id: btn.dataset.unpairId });
-        if (res.pairing) renderPairingState(res.pairing);
+        if (res.pairing) {
+          if ((res.pairing.paired_count || 0) === 0) pairGateDismissed = false;
+          renderPairingState(res.pairing);
+          pairModal.classList.add("hidden");
+        }
         showToast("Device Unpaired", "Phone removed from this PC", "warn");
       });
     });
   }
 }
+
+async function claimPhoneByCode(inputEl, btnEl, statusEl, closeModalOnOk = false) {
+  const code = inputEl.value.trim();
+  if (code.replace(/-/g, "").length !== 8) {
+    statusEl.className = statusEl === gateStatusText ? "pair-gate-status err" : "update-status-line err";
+    statusEl.textContent = "Enter all 8 characters shown on your phone (e.g. K7M4-P9X2).";
+    return;
+  }
+  btnEl.disabled = true;
+  const origLabel = btnEl.textContent;
+  btnEl.textContent = "Connecting…";
+  statusEl.className = statusEl === gateStatusText ? "pair-gate-status" : "update-status-line";
+  statusEl.textContent = "Reaching your phone on Wi-Fi…";
+
+  try {
+    const res = await postJson("/api/pairing/claim", { code });
+    if (res.ok && res.paired) {
+      inputEl.value = "";
+      statusEl.className = statusEl === gateStatusText ? "pair-gate-status ok" : "update-status-line ok";
+      statusEl.textContent = `Connected to ${res.device_name}!`;
+      if (res.pairing) renderPairingState(res.pairing);
+      if (closeModalOnOk) pairModal.classList.add("hidden");
+      showToast("Phone Paired", `${res.device_name} is now linked to this PC`, "ok");
+    } else {
+      statusEl.className = statusEl === gateStatusText ? "pair-gate-status err" : "update-status-line err";
+      statusEl.textContent = res.error || "Could not connect to phone. Check the code and Wi-Fi.";
+    }
+  } catch {
+    statusEl.className = statusEl === gateStatusText ? "pair-gate-status err" : "update-status-line err";
+    statusEl.textContent = "Server error while pairing. Try again.";
+  } finally {
+    btnEl.disabled = false;
+    btnEl.textContent = origLabel;
+  }
+}
+
+btnGateConnect.addEventListener("click", () => claimPhoneByCode(gateCodeInput, btnGateConnect, gateStatusText, false));
+gateCodeInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") claimPhoneByCode(gateCodeInput, btnGateConnect, gateStatusText, false);
+});
+btnSkipPairGate.addEventListener("click", () => {
+  pairGateDismissed = true;
+  pairGateScreen.classList.add("hidden");
+  appShell.classList.remove("hidden");
+  requestAnimationFrame(resizeAllCanvases);
+});
+
+btnModalConnect.addEventListener("click", () => claimPhoneByCode(modalCodeInput, btnModalConnect, modalPairStatus, true));
+modalCodeInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") claimPhoneByCode(modalCodeInput, btnModalConnect, modalPairStatus, true);
+});
 
 async function loadPairingStatus() {
   try {
@@ -1324,19 +1410,14 @@ async function loadPairingStatus() {
 loadPairingStatus();
 
 btnPairModal.addEventListener("click", () => {
+  modalPairStatus.textContent = "";
   pairModal.classList.remove("hidden");
   loadPairingStatus();
+  setTimeout(() => modalCodeInput.focus(), 60);
 });
 btnClosePairModal.addEventListener("click", () => pairModal.classList.add("hidden"));
 pairModal.addEventListener("click", (e) => {
   if (e.target === pairModal) pairModal.classList.add("hidden");
-});
-btnRotatePin.addEventListener("click", async () => {
-  const res = await postJson("/api/pairing/rotate-pin", {});
-  if (res.pairing) {
-    renderPairingState(res.pairing);
-    showToast("New Pair PIN", res.pairing.pair_pin, "ok");
-  }
 });
 chkRequirePairing.addEventListener("change", async () => {
   const res = await postJson("/api/pairing/config", { require_pairing: chkRequirePairing.checked });

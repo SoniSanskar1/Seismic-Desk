@@ -8,7 +8,40 @@
   <link rel="stylesheet" href="/static/style.css?v=8.0" />
 </head>
 <body>
-  <div class="shell">
+  <!-- Full-Screen First-Run Pairing Gate (shown before main UI when no phone is paired) -->
+  <div class="pair-gate hidden" id="pairGateScreen">
+    <div class="pair-gate-card">
+      <div class="pair-gate-brand">
+        <img src="/static/favicon.svg" alt="Seismic Desk" class="pair-gate-logo" />
+        <div>
+          <h1>Seismic Desk</h1>
+          <p class="muted small">Connect your Android phone on the same Wi-Fi</p>
+        </div>
+      </div>
+
+      <div class="pair-gate-body">
+        <label for="gateCodeInput" class="pair-gate-label">Enter the 8-character pairing code shown on your phone</label>
+        <input
+          type="text"
+          id="gateCodeInput"
+          class="pair-code-input mono"
+          placeholder="XXXX-XXXX"
+          maxlength="9"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="btnGateConnect" class="btn btn-primary pair-gate-btn">Connect Phone</button>
+        <div class="pair-gate-status" id="gateStatusText">The pairing code carries your phone's connection info automatically — no IP needed.</div>
+      </div>
+
+      <div class="pair-gate-footer">
+        <span class="mono small muted" id="gatePcName">PC: —</span>
+        <button id="btnSkipPairGate" class="btn-link">Open console without pairing</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell" id="appShell">
     <!-- Clean Top Navigation Bar -->
     <header class="topbar">
       <div class="topbar-left">
@@ -82,7 +115,7 @@
         <span class="status-chip mono" id="chipDeskStatus">Home Desk • Not Calibrated</span>
         <span class="status-chip mono" id="chipAngle" title="Phone angle on desk vs saved training angle">Angle: —</span>
         <button id="btnLockAngle" class="btn btn-small btn-ghost" title="Save current phone angle for this desk without clearing recorded taps">Lock Angle</button>
-        <button id="btnPairModal" class="btn btn-small" title="Pair your phone with this computer (Wi-Fi isolation)">PIN: ----</button>
+        <button id="btnPairModal" class="btn btn-small" title="Pair or switch Android phone">Pair Phone</button>
         <span class="status-chip mono" id="lanIpChip">IP: …</span>
         <button id="btnMicFusion" class="btn btn-small btn-ghost">Laptop Mic</button>
         <button id="btnQuickTare" class="btn btn-small btn-ghost">Zero Flat</button>
@@ -379,23 +412,32 @@
     </main>
   </div>
 
-  <!-- Multi-Device Wi-Fi Pairing Modal -->
+  <!-- Multi-Device Wi-Fi Pairing Modal (Enter Phone's 8-Char Code or Unpair) -->
   <div class="modal-backdrop hidden" id="pairModal">
     <div class="modal-card">
       <div class="modal-head">
         <h3>Pair Phone with This PC</h3>
         <button id="btnClosePairModal" class="btn btn-small btn-ghost" aria-label="Close">✕</button>
       </div>
-      <p class="sub">Select <strong id="pairServerName">this computer</strong> in the Android app and enter this 4-digit PIN once. Other phones on the same Wi-Fi are blocked automatically.</p>
+      <p class="sub">Enter the 8-character code displayed on your phone to link it exclusively to <strong id="pairServerName">this computer</strong>.</p>
 
-      <div class="pin-showcase">
-        <span class="pin-digits mono" id="pairPinDigits">----</span>
-        <button id="btnRotatePin" class="btn btn-small btn-ghost">New PIN</button>
+      <div class="pair-input-row">
+        <input
+          type="text"
+          id="modalCodeInput"
+          class="pair-code-input small-code mono"
+          placeholder="XXXX-XXXX"
+          maxlength="9"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="btnModalConnect" class="btn btn-primary btn-small">Connect</button>
       </div>
+      <div class="update-status-line" id="modalPairStatus"></div>
 
       <label class="pair-toggle-row">
         <input type="checkbox" id="chkRequirePairing" checked />
-        <span><strong>Require Pairing on Wi-Fi</strong> (block unpaired phones)</span>
+        <span><strong>Isolate on Shared Wi-Fi</strong> (only paired phone can control this PC)</span>
       </label>
 
       <div class="paired-list-wrap">
@@ -437,6 +479,6 @@
   <!-- Floating Toasts -->
   <div class="toast-stack" id="toastStack"></div>
 
-  <script src="/static/app.js?v=8.3"></script>
+  <script src="/static/app.js?v=8.4"></script>
 </body>
 </html>
