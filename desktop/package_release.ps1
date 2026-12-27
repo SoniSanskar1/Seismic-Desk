@@ -1,4 +1,4 @@
-# Package separated Windows, macOS, and Android release artifacts + SHA256SUMS.txt
+﻿# Package separated Windows, macOS, and Android release artifacts + SHA256SUMS.txt
 # Usage: .\desktop\package_release.ps1 -Version "2.0.0"
 
 param(
@@ -122,11 +122,10 @@ Turn any ordinary desk into a smart touch, tap-combo, and knock-controlled surfa
   - **Verified In-App Updater:** Tap **Update** in the app header to check GitHub Releases, verify both the **SHA-256 release checksum** (``SHA256SUMS.txt``) and the **Android Release Signing Certificate**, and install updates directly in-app.
 
 ### Highlights in v$Version
-- **Full Portrait & Landscape Android UI:** Rotate freely on your desk with dedicated Portrait & Landscape layouts and a live Desk Angle Auto-Align strip.
-- **360-Degree Orientation-Free Desk Placement:** Automatically stores your phone heading (degrees) during calibration and de-rotates horizontal vibration, gyro, and dual-mic cues at any angle (Portrait, Landscape, 180 deg, or diagonal) - zero retraining and zero lost taps!
-- **Precision Multi-Tap (1x / 2x / 3x) Upgrade:** Added DSP early re-trigger (``95 ms``), tightened echo cooldown (``35 ms``), mid-capture timer guard, and combo-locked follow-up matching so fast and relaxed ``2x``/``3x`` knocks register cleanly.
-- **Reliable Ignore Actions (Pause / Resume):** Ignores non-toggle zones while paused, uses a forgiving resume window, syncs Windows System Tray toggles live, and adds a direct **RESUME** button in the Android paused banner.
-- **Verified In-App Updater:** Tap **Update** inside the Android app to download and verify future signed releases automatically.
+- **Multi-Device Shared Wi-Fi Isolation & Pairing:** Every computer gets a unique ``server_id`` and 4-digit **Pair PIN**. The Android app scans and lists ALL Seismic Desk computers on the Wi-Fi so each user pairs once with their own PC — blocking other phones on the same Wi-Fi across UDP, WebSockets, and API calls, and auto-reconnecting even if DHCP changes your laptop IP.
+- **Full Portrait & Landscape Android UI + 360-Degree Auto-Alignment:** Place your phone in Portrait, Landscape, 180 deg, or diagonal without retraining.
+- **Zero-Dead-Zone 411 Hz Multi-Tap (1x / 2x / 3x):** Time-based quiet-valley re-trigger detects instant ``tap-tap-tap`` cleanly from ``85 ms`` to ``400 ms`` spacing.
+- **Windows Setup Wizard + Minimal In-App Updaters:** Choose your custom install folder via Browse, and check/install SHA-256 verified updates directly inside both Windows and Android apps.
 
 ### Verification (``SHA256SUMS.txt``)
 ``````

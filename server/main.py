@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from server.actions import ActionController
@@ -29,6 +29,7 @@ from server.dsp import ImpactDetector
 from server.features import AudioRingBuffer, FEATURE_NAMES
 from server.gestures import ComboGestureEngine
 from server.ml import DeskClassifier
+from server.pairing import PairingManager, is_localhost_ip
 from server.updater import APP_VERSION, DesktopUpdater
 
 import os
@@ -56,6 +57,7 @@ STATIC_DIR = _resolve_base_dir() / "server" / "static"
 MODELS_ROOT = _resolve_data_dir()
 LEGACY_MODEL_PATH = MODELS_ROOT / "desk_profile.joblib"
 ACTIONS_PATH = MODELS_ROOT / "actions_config.json"
+PAIRING_PATH = MODELS_ROOT / "pairing_config.json"
 UDP_PORT = 5555
 DISCOVERY_PORT = 5556
 
@@ -93,6 +95,7 @@ class SeismicHub:
         self.classifier = DeskClassifier(MODELS_ROOT, legacy_model_path=LEGACY_MODEL_PATH)
         self.actions = ActionController(ACTIONS_PATH)
         self.combos = ComboGestureEngine(combo_window_ms=580.0, max_taps=3)
+        self.pairing = PairingManager(PAIRING_PATH)
         self.updater = DesktopUpdater()
         # Optional callback registered by native desktop window to pop window to front
         self.show_window_callback: Any = None
@@ -136,6 +139,7 @@ class SeismicHub:
                 "reference_yaw_deg": self.classifier.reference_yaw_deg,
                 "delta_yaw_deg": self.delta_yaw_deg if active else 0.0,
             },
+            "pairing": self.pairing.status(include_pin=False),
             "dsp": self.detector.stats(),
             "ml": self.classifier.status(),
             "actions": self.actions.status(),
@@ -367,16 +371,18 @@ def _to_ms(raw_time: Any) -> int:
     return int(time.time() * 1000)
 
 
-def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float, float, float, float, float | None] | None:
+def parse_hyperimu_line(
+    line: str,
+) -> tuple[str | None, str | None, int, float, float, float, float, float, float, float | None] | None:
     """
     Parse one UDP IMU line (from our native Kotlin app or HyperIMU) into:
-        (source_tag, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg)
+        (source_tag, pair_token, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg)
 
     Supported formats:
-      - Native Kotlin app (v2.1+):       SD,ts_ms,ax,ay,az,gx,gy,gz,yaw_deg
-      - Native Kotlin app (v2.0):        SD,ts_ms,ax,ay,az,gx,gy,gz
+      - Native Kotlin app (paired):      SD,<16-hex-token>,ts_ms,ax,ay,az,gx,gy,gz[,yaw_deg]
+      - Native Kotlin app (legacy):      SD,ts_ms,ax,ay,az,gx,gy,gz[,yaw_deg]
       - HyperIMU CSV (3, 4, 6, 7 cols):  [ts,] ax, ay, az [, gx, gy, gz]
-      - JSON:                            {"source": "...", "ax": ..., "yaw_deg": ...}
+      - JSON:                            {"source": "...", "token": "...", "ax": ..., "yaw_deg": ...}
     """
     cleaned = line.strip().rstrip("#,;")
     if not cleaned:
@@ -402,18 +408,28 @@ def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float
                 gz = float(obj.get("gz", gyr.get("z", 0.0)))
             ts_ms = _to_ms(obj.get("ts") or obj.get("timestamp"))
             src = str(obj["source"]) if obj.get("source") else None
+            tok = str(obj["token"]).strip() if obj.get("token") else None
             raw_yaw = obj.get("yaw_deg")
             yaw_deg = float(raw_yaw) % 360.0 if isinstance(raw_yaw, (int, float)) else None
-            return src, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg
+            return src, tok, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg
         except Exception:
             return None
 
-    # Standard CSV mode (with optional "SD," native Kotlin prefix)
+    # Standard CSV mode (with optional "SD," native Kotlin prefix + optional paired token)
     parts = [p.strip() for p in cleaned.split(",") if p.strip()]
     source_tag: str | None = None
+    pair_token: str | None = None
     if parts and parts[0].upper() == "SD":
         source_tag = "redmi-native"
         parts = parts[1:]
+        # Paired native packet carries a 16-char hex token right after "SD," (before numeric ts_ms)
+        if parts and len(parts[0]) >= 8 and not parts[0].replace(".", "", 1).replace("-", "", 1).isdigit():
+            pair_token = parts[0]
+            parts = parts[1:]
+        elif parts and len(parts[0]) == 16 and len(parts) >= 8:
+            # Edge case: 16-hex token that happened to be all digits (0-9) -> detect by count (>= 8 fields left)
+            pair_token = parts[0]
+            parts = parts[1:]
 
     try:
         nums = [float(p) for p in parts]
@@ -443,18 +459,20 @@ def parse_hyperimu_line(line: str) -> tuple[str | None, int, float, float, float
         gx, gy, gz = 0.0, 0.0, 0.0
     yaw_deg = (float(vals[6]) % 360.0) if len(vals) >= 7 else None
 
-    return source_tag, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg
+    return source_tag, pair_token, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg
 
 
 class HyperIMUProtocol(asyncio.DatagramProtocol):
     """
     Lightweight asyncio UDP receiver for Native Kotlin App & HyperIMU (port 5555).
     UDP has zero handshake overhead -> true <5 ms real-time latency up to 400+ Hz!
+    Enforces device pairing token isolation so multiple phones on the same Wi-Fi never cross-talk.
     """
 
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
         self.logged_peer: str | None = None
+        self._last_reject_log: float = 0.0
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         text = data.decode("utf-8", errors="ignore")
@@ -465,8 +483,18 @@ class HyperIMUProtocol(asyncio.DatagramProtocol):
             if not parsed:
                 continue
 
-            source_tag, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg = parsed
-            source = f"{source_tag or 'hyperimu'} ({peer_ip})"
+            source_tag, pair_token, ts_ms, ax, ay, az, gx, gy, gz, yaw_deg = parsed
+
+            # Enforce multi-device Wi-Fi isolation: drop packets from unpaired phones!
+            if not hub.pairing.is_authorized(client_host=peer_ip, token=pair_token):
+                now = time.monotonic()
+                if now - self._last_reject_log > 5.0:
+                    self._last_reject_log = now
+                    print(f"[Pairing] Ignored unpaired UDP stream from {peer_ip}")
+                continue
+
+            paired_name = hub.pairing.device_name_for_token(pair_token)
+            source = f"{paired_name or source_tag or 'hyperimu'} ({peer_ip})"
 
             if self.logged_peer != source:
                 self.logged_peer = source
@@ -517,10 +545,12 @@ class DiscoveryProtocol(asyncio.DatagramProtocol):
     def beacon_bytes(self) -> bytes:
         return json.dumps({
             "app": "SeismicDesk",
+            "server_id": hub.pairing.server_id,
             "host": get_lan_ip(),
-            "hostname": socket.gethostname(),
+            "hostname": hub.pairing.server_name,
             "http_port": self.http_port,
             "udp_port": UDP_PORT,
+            "pairing_required": hub.pairing.require_pairing,
         }).encode("utf-8")
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
@@ -590,10 +620,32 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.middleware("http")
-async def disable_static_cache(request: Request, call_next):
-    """Prevent browsers from caching stale JS/CSS across updates."""
+async def enforce_pairing_and_nocache(request: Request, call_next):
+    """
+    1. Enforce multi-device Wi-Fi pairing isolation on remote `/api/*` requests.
+       (Localhost desktop UI is always trusted; discovery/health/pair routes stay public.)
+    2. Prevent browsers from caching stale JS/CSS across updates.
+    """
+    path = request.url.path
+    client_host = request.client.host if request.client else None
+    public_api_paths = {"/api/health", "/api/network-info", "/api/pair", "/api/pair/verify"}
+
+    if path.startswith("/api/") and path not in public_api_paths:
+        token = request.headers.get("X-Seismic-Token") or request.query_params.get("token")
+        # Pairing management endpoints (rotate PIN, unpair, toggle require_pairing) are localhost-only!
+        if path.startswith("/api/pairing/") and not is_localhost_ip(client_host):
+            return JSONResponse(
+                {"ok": False, "error": "Pairing settings can only be changed on the host computer."},
+                status_code=403,
+            )
+        if not hub.pairing.is_authorized(client_host=client_host, token=token):
+            return JSONResponse(
+                {"ok": False, "error": "Device not paired with this computer.", "pairing_required": True},
+                status_code=401,
+            )
+
     response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith("/static/"):
+    if path == "/" or path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 
@@ -639,6 +691,71 @@ async def updater_status() -> dict[str, Any]:
 async def updater_install() -> dict[str, Any]:
     """Download, SHA-256 verify, and install the latest Windows release in-place."""
     return await asyncio.to_thread(hub.updater.start_download_and_install)
+
+
+# ---------------- Multi-Device Wi-Fi Pairing Endpoints ----------------
+@app.get("/api/pairing/status")
+async def pairing_status(request: Request) -> dict[str, Any]:
+    """Return pairing status (includes 4-digit Pair PIN ONLY for localhost desktop UI)."""
+    host = request.client.host if request.client else None
+    return {"ok": True, "pairing": hub.pairing.status(include_pin=is_localhost_ip(host))}
+
+
+@app.post("/api/pair")
+async def pair_device(request: Request) -> dict[str, Any]:
+    """Verify the 4-digit PIN shown on this computer and issue a persistent device token."""
+    body = await request.json()
+    res = hub.pairing.pair_device(
+        pin=str(body.get("pin", "")),
+        device_id=str(body.get("device_id", "")),
+        device_name=str(body.get("device_name", "Android Phone")),
+    )
+    if res.get("ok"):
+        await hub.broadcast(hub.status_payload())
+    return res
+
+
+@app.get("/api/pair/verify")
+async def pair_verify(request: Request) -> dict[str, Any]:
+    """Check whether a phone's saved token is paired with THIS computer."""
+    token = request.headers.get("X-Seismic-Token") or request.query_params.get("token")
+    paired = hub.pairing.is_valid_token(token)
+    return {
+        "ok": True,
+        "paired": paired,
+        "require_pairing": hub.pairing.require_pairing,
+        "server_id": hub.pairing.server_id,
+        "server_name": hub.pairing.server_name,
+    }
+
+
+@app.post("/api/pairing/rotate-pin")
+async def pairing_rotate_pin() -> dict[str, Any]:
+    """Generate a fresh 4-digit Pair PIN (localhost only)."""
+    hub.pairing.rotate_pin()
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "pairing": hub.pairing.status(include_pin=True)}
+
+
+@app.post("/api/pairing/unpair")
+async def pairing_unpair(request: Request) -> dict[str, Any]:
+    """Remove a paired phone (or all paired phones) from this computer (localhost only)."""
+    body = await request.json()
+    if body.get("all"):
+        st = hub.pairing.unpair_all()
+    else:
+        st = hub.pairing.unpair_device(str(body.get("device_id", "")))
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "pairing": st}
+
+
+@app.post("/api/pairing/config")
+async def pairing_config(request: Request) -> dict[str, Any]:
+    """Toggle strict Wi-Fi pairing isolation ON/OFF (localhost only)."""
+    body = await request.json()
+    st = hub.pairing.set_require_pairing(bool(body.get("require_pairing", True)))
+    await hub.broadcast(hub.status_payload())
+    return {"ok": True, "pairing": st}
 
 
 @app.get("/api/health")
@@ -973,7 +1090,12 @@ async def ingest_sensor_logger(request: Request) -> dict[str, Any]:
 
 @app.websocket("/ws/sensor")
 async def sensor_socket(ws: WebSocket) -> None:
-    """WebSocket sensor ingestion (simulator, /phone web page, and Lesson 6 Kotlin app)."""
+    """WebSocket sensor ingestion (simulator, /phone web page, and native app)."""
+    host = ws.client.host if ws.client else None
+    token = ws.query_params.get("token")
+    if not hub.pairing.is_authorized(client_host=host, token=token):
+        await ws.close(code=4401, reason="Pairing required")
+        return
     await ws.accept()
     hub.ws_sensor_connected = True
     hub._last_broadcast_connected = True
@@ -1025,10 +1147,14 @@ async def sensor_socket(ws: WebSocket) -> None:
 @app.websocket("/ws/audio")
 async def audio_socket(ws: WebSocket) -> None:
     """
-    Real-time acoustic feature stream (Web Audio API mic today; Redmi dual-mic Kotlin app later).
-    Expects ~20 Hz JSON frames:
-      {"rms": 0.05, "centroid_hz": 1850, "low_ratio": 0.3, "mid_ratio": 0.5, "high_ratio": 0.2, "lr_diff": 0.0}
+    Real-time acoustic feature stream (Web Audio API mic or Android dual-mic).
+    Enforces device pairing token on remote LAN connections.
     """
+    host = ws.client.host if ws.client else None
+    token = ws.query_params.get("token")
+    if not hub.pairing.is_authorized(client_host=host, token=token):
+        await ws.close(code=4401, reason="Pairing required")
+        return
     await ws.accept()
     was_active = hub.audio_buffer.is_active
     try:
@@ -1061,7 +1187,12 @@ async def audio_socket(ws: WebSocket) -> None:
 
 @app.websocket("/ws/dashboard")
 async def dashboard_socket(ws: WebSocket) -> None:
-    """Output WebSocket for live browser dashboards."""
+    """Output WebSocket for live browser dashboards and paired Android apps."""
+    host = ws.client.host if ws.client else None
+    token = ws.query_params.get("token")
+    if not hub.pairing.is_authorized(client_host=host, token=token):
+        await ws.close(code=4401, reason="Pairing required")
+        return
     await hub.connect_dashboard(ws)
     try:
         while True:

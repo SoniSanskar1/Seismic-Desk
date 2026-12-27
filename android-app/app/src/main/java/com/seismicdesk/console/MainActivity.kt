@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.UUID
 
 /**
  * Custom Studio Hardware Palette (Warm Alabaster Light & Matte Carbon Dark)
@@ -121,29 +123,115 @@ private fun SeismicConsoleScreen(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("seismic_prefs", Context.MODE_PRIVATE) }
+    val deviceId = remember {
+        prefs.getString("device_id", null) ?: "ph_${UUID.randomUUID().toString().take(8)}".also {
+            prefs.edit().putString("device_id", it).apply()
+        }
+    }
+    val deviceName = remember {
+        val m = Build.MODEL?.trim().orEmpty()
+        if (m.isNotBlank()) m else "Android Phone"
+    }
+
+    var pairedTokens by remember {
+        val raw = prefs.getString("paired_tokens_json", "{}") ?: "{}"
+        val map = mutableMapOf<String, String>()
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                map[k] = obj.optString(k, "")
+            }
+        }
+        mutableStateOf(map.toMap())
+    }
+    var activeServerId by remember { mutableStateOf(prefs.getString("active_server_id", "") ?: "") }
+    var activeServerName by remember { mutableStateOf(prefs.getString("active_server_name", "") ?: "") }
     var hostIp by remember { mutableStateOf(prefs.getString("host_ip", "192.168.0.8") ?: "192.168.0.8") }
-    var discoveredHost by remember { mutableStateOf<String?>(null) }
+    var discoveredList by remember { mutableStateOf<List<DiscoveredComputer>>(emptyList()) }
+    var isScanning by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf("live") } // "live" | "setup"
     var setupBanner by remember { mutableStateOf<String?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
     var githubToken by remember { mutableStateOf(prefs.getString("github_token", "") ?: "") }
+    var pairTarget by remember { mutableStateOf<DiscoveredComputer?>(null) }
+
+    val activePairToken = remember(activeServerId, pairedTokens) {
+        pairedTokens[activeServerId] ?: ""
+    }
+
+    fun savePairedToken(serverId: String, serverName: String, ip: String, token: String) {
+        val next = pairedTokens.toMutableMap()
+        if (serverId.isNotBlank() && token.isNotBlank()) {
+            next[serverId] = token
+        }
+        pairedTokens = next.toMap()
+        activeServerId = serverId
+        activeServerName = serverName
+        hostIp = ip
+        val json = JSONObject().apply { next.forEach { (k, v) -> put(k, v) } }.toString()
+        prefs.edit()
+            .putString("paired_tokens_json", json)
+            .putString("active_server_id", serverId)
+            .putString("active_server_name", serverName)
+            .putString("host_ip", ip)
+            .apply()
+    }
 
     val ui by SeismicForegroundService.state.collectAsState()
 
-    // Zero-IP Auto-Discovery + background update check on launch
-    LaunchedEffect(Unit) {
-        SeismicStreamer.discoverServer { foundIp, hostName ->
-            if (!ui.isStreaming) {
-                hostIp = foundIp
-                prefs.edit().putString("host_ip", foundIp).apply()
+    fun runWifiScan() {
+        isScanning = true
+        SeismicStreamer.discoverServers { list ->
+            discoveredList = list
+            isScanning = false
+            if (!ui.isStreaming && list.isNotEmpty()) {
+                // 1. Prefer an already-paired PC on this Wi-Fi (matches serverId even if IP changed!)
+                val matchedPaired = list.firstOrNull { it.serverId == activeServerId && pairedTokens.containsKey(it.serverId) }
+                    ?: list.firstOrNull { pairedTokens.containsKey(it.serverId) }
+                if (matchedPaired != null) {
+                    activeServerId = matchedPaired.serverId
+                    activeServerName = matchedPaired.hostName
+                    hostIp = matchedPaired.hostIp
+                    prefs.edit()
+                        .putString("active_server_id", matchedPaired.serverId)
+                        .putString("active_server_name", matchedPaired.hostName)
+                        .putString("host_ip", matchedPaired.hostIp)
+                        .apply()
+                } else if (list.size == 1) {
+                    // Only one PC on Wi-Fi -> prefill its IP for convenience (user still pairs with 4-digit PIN)
+                    val only = list[0]
+                    activeServerId = only.serverId
+                    activeServerName = only.hostName
+                    hostIp = only.hostIp
+                    prefs.edit().putString("host_ip", only.hostIp).apply()
+                }
             }
-            discoveredHost = "$hostName ($foundIp)"
         }
+    }
+
+    // Multi-PC Wi-Fi Auto-Discovery + background update check on launch
+    LaunchedEffect(Unit) {
+        runWifiScan()
         AppUpdater.checkLatestRelease(githubToken.ifBlank { null }).onSuccess { rel ->
             if (rel.isNewer) {
                 availableRelease = rel
             }
+        }
+    }
+
+    // If the server rejects an unpaired connection (code 4401), automatically pop the 4-digit PIN dialog!
+    LaunchedEffect(ui.pairingRejected) {
+        if (ui.pairingRejected) {
+            SeismicForegroundService.stopService(context)
+            pairTarget = DiscoveredComputer(
+                serverId = activeServerId,
+                hostIp = hostIp.trim(),
+                hostName = activeServerName.ifBlank { hostIp.trim() },
+                pairingRequired = true,
+            )
         }
     }
 
@@ -153,28 +241,42 @@ private fun SeismicConsoleScreen(
         val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         prefs.edit().putString("host_ip", hostIp.trim()).apply()
-        SeismicForegroundService.startService(context, hostIp = hostIp.trim(), enableMic = micGranted)
+        SeismicForegroundService.startService(
+            context,
+            hostIp = hostIp.trim(),
+            enableMic = micGranted,
+            pairToken = activePairToken,
+        )
+    }
+
+    fun startStreamingWithPermissions(targetIp: String = hostIp.trim(), targetToken: String = activePairToken) {
+        prefs.edit().putString("host_ip", targetIp).apply()
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isEmpty()) {
+            SeismicForegroundService.startService(
+                context,
+                hostIp = targetIp,
+                enableMic = true,
+                pairToken = targetToken,
+            )
+        } else {
+            permissionLauncher.launch(needed.toTypedArray())
+        }
     }
 
     fun toggleStreaming() {
         if (ui.isStreaming) {
             SeismicForegroundService.stopService(context)
         } else {
-            prefs.edit().putString("host_ip", hostIp.trim()).apply()
-            val needed = mutableListOf<String>()
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                needed.add(Manifest.permission.RECORD_AUDIO)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                needed.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            if (needed.isEmpty()) {
-                SeismicForegroundService.startService(context, hostIp = hostIp.trim(), enableMic = true)
-            } else {
-                permissionLauncher.launch(needed.toTypedArray())
-            }
+            startStreamingWithPermissions()
         }
     }
 
@@ -242,6 +344,7 @@ private fun SeismicConsoleScreen(
                             HeaderUtilityControls(
                                 ui = ui,
                                 hostIp = hostIp,
+                                pairToken = activePairToken,
                                 availableRelease = availableRelease,
                                 isDark = isDark,
                                 palette = palette,
@@ -283,6 +386,7 @@ private fun SeismicConsoleScreen(
                             HeaderUtilityControls(
                                 ui = ui,
                                 hostIp = hostIp,
+                                pairToken = activePairToken,
                                 availableRelease = availableRelease,
                                 isDark = isDark,
                                 palette = palette,
@@ -320,7 +424,7 @@ private fun SeismicConsoleScreen(
                             .clip(RoundedCornerShape(7.dp))
                             .background(palette.warn)
                             .clickable(enabled = ui.serverConnected) {
-                                SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"actions_ignored":false}""")
+                                SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"actions_ignored":false}""", token = activePairToken)
                             }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
@@ -333,22 +437,38 @@ private fun SeismicConsoleScreen(
                 LiveTabContent(
                     ui = ui,
                     hostIp = hostIp,
-                    discoveredHost = discoveredHost,
+                    pairToken = activePairToken,
+                    activeServerId = activeServerId,
+                    pairedTokens = pairedTokens,
+                    discoveredList = discoveredList,
+                    isScanning = isScanning,
                     isPortrait = isPortrait,
                     palette = palette,
                     onHostChange = { hostIp = it },
-                    onScanClick = {
-                        SeismicStreamer.discoverServer { foundIp, hostName ->
-                            hostIp = foundIp
-                            prefs.edit().putString("host_ip", foundIp).apply()
-                            discoveredHost = "$hostName ($foundIp)"
+                    onScanClick = { runWifiScan() },
+                    onSelectComputer = { pc ->
+                        activeServerId = pc.serverId
+                        activeServerName = pc.hostName
+                        hostIp = pc.hostIp
+                        prefs.edit().putString("host_ip", pc.hostIp).apply()
+                        if (pc.pairingRequired && !pairedTokens.containsKey(pc.serverId)) {
+                            pairTarget = pc
                         }
-                    }
+                    },
+                    onOpenPairDialog = {
+                        pairTarget = DiscoveredComputer(
+                            serverId = activeServerId,
+                            hostIp = hostIp.trim(),
+                            hostName = activeServerName.ifBlank { hostIp.trim() },
+                            pairingRequired = true,
+                        )
+                    },
                 )
             } else {
                 CalibrateTabContent(
                     ui = ui,
                     hostIp = hostIp,
+                    pairToken = activePairToken,
                     setupBanner = setupBanner,
                     isPortrait = isPortrait,
                     palette = palette,
@@ -356,6 +476,22 @@ private fun SeismicConsoleScreen(
                 )
             }
         }
+    }
+
+    if (pairTarget != null) {
+        PairPinDialog(
+            target = pairTarget!!,
+            deviceId = deviceId,
+            deviceName = deviceName,
+            palette = palette,
+            onPaired = { res ->
+                val ip = pairTarget!!.hostIp
+                savePairedToken(res.serverId, res.serverName, ip, res.token)
+                pairTarget = null
+                startStreamingWithPermissions(targetIp = ip, targetToken = res.token)
+            },
+            onDismiss = { pairTarget = null },
+        )
     }
 
     if (showUpdateDialog) {
@@ -379,6 +515,7 @@ private fun SeismicConsoleScreen(
 private fun HeaderUtilityControls(
     ui: ConsoleUiState,
     hostIp: String,
+    pairToken: String,
     availableRelease: ReleaseInfo?,
     isDark: Boolean,
     palette: StudioPalette,
@@ -394,7 +531,7 @@ private fun HeaderUtilityControls(
             .background(if (ui.actionsArmed) palette.okBg else palette.surfaceAlt)
             .border(1.5.dp, if (ui.actionsArmed) palette.ok else palette.border, RoundedCornerShape(999.dp))
             .clickable(enabled = ui.serverConnected) {
-                SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"armed":${!ui.actionsArmed}}""")
+                SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"armed":${!ui.actionsArmed}}""", token = pairToken)
             }
             .padding(horizontal = hPad, vertical = 6.dp)
     ) {
@@ -450,11 +587,17 @@ private fun HeaderUtilityControls(
 private fun ColumnScope.LiveTabContent(
     ui: ConsoleUiState,
     hostIp: String,
-    discoveredHost: String?,
+    pairToken: String,
+    activeServerId: String,
+    pairedTokens: Map<String, String>,
+    discoveredList: List<DiscoveredComputer>,
+    isScanning: Boolean,
     isPortrait: Boolean,
     palette: StudioPalette,
     onHostChange: (String) -> Unit,
     onScanClick: () -> Unit,
+    onSelectComputer: (DiscoveredComputer) -> Unit,
+    onOpenPairDialog: () -> Unit,
 ) {
     if (isPortrait) {
         Column(
@@ -468,10 +611,16 @@ private fun ColumnScope.LiveTabContent(
             ConnectionAndAngleCard(
                 ui = ui,
                 hostIp = hostIp,
-                discoveredHost = discoveredHost,
+                pairToken = pairToken,
+                activeServerId = activeServerId,
+                pairedTokens = pairedTokens,
+                discoveredList = discoveredList,
+                isScanning = isScanning,
                 palette = palette,
                 onHostChange = onHostChange,
                 onScanClick = onScanClick,
+                onSelectComputer = onSelectComputer,
+                onOpenPairDialog = onOpenPairDialog,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -485,10 +634,16 @@ private fun ColumnScope.LiveTabContent(
             ConnectionAndAngleCard(
                 ui = ui,
                 hostIp = hostIp,
-                discoveredHost = discoveredHost,
+                pairToken = pairToken,
+                activeServerId = activeServerId,
+                pairedTokens = pairedTokens,
+                discoveredList = discoveredList,
+                isScanning = isScanning,
                 palette = palette,
                 onHostChange = onHostChange,
                 onScanClick = onScanClick,
+                onSelectComputer = onSelectComputer,
+                onOpenPairDialog = onOpenPairDialog,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             LiveSurfaceCard(
@@ -504,10 +659,16 @@ private fun ColumnScope.LiveTabContent(
 private fun ConnectionAndAngleCard(
     ui: ConsoleUiState,
     hostIp: String,
-    discoveredHost: String?,
+    pairToken: String,
+    activeServerId: String,
+    pairedTokens: Map<String, String>,
+    discoveredList: List<DiscoveredComputer>,
+    isScanning: Boolean,
     palette: StudioPalette,
     onHostChange: (String) -> Unit,
     onScanClick: () -> Unit,
+    onSelectComputer: (DiscoveredComputer) -> Unit,
+    onOpenPairDialog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -524,14 +685,23 @@ private fun ConnectionAndAngleCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("COMPUTER IP", color = palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "Auto-Scan",
-                    color = palette.accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable(enabled = !ui.isStreaming) { onScanClick() }
-                )
+                Text("YOUR COMPUTER", color = palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (pairToken.isNotBlank()) "Paired ✓" else "Pair PIN",
+                        color = if (pairToken.isNotBlank()) palette.ok else palette.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable(enabled = !ui.isStreaming) { onOpenPairDialog() }
+                    )
+                    Text(
+                        text = if (isScanning) "Scanning…" else "Scan Wi-Fi",
+                        color = palette.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable(enabled = !ui.isStreaming && !isScanning) { onScanClick() }
+                    )
+                }
             }
 
             OutlinedTextField(
@@ -547,8 +717,43 @@ private fun ConnectionAndAngleCard(
                 )
             )
 
-            if (discoveredHost != null) {
-                Text("Found: $discoveredHost", color = palette.ok, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            // Discovered Computers on Same Wi-Fi (tap YOUR PC to select/pair!)
+            if (discoveredList.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    discoveredList.take(4).forEach { pc ->
+                        val isPaired = pairedTokens.containsKey(pc.serverId)
+                        val isSelected = pc.hostIp == hostIp && (activeServerId.isBlank() || activeServerId == pc.serverId)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSelected) palette.okBg else palette.surfaceAlt)
+                                .border(
+                                    1.dp,
+                                    if (isSelected) palette.ok else palette.border,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable(enabled = !ui.isStreaming) { onSelectComputer(pc) }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${pc.hostName} (${pc.hostIp})",
+                                color = palette.ink,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                text = if (isPaired) "PAIRED" else "PAIR",
+                                color = if (isPaired) palette.ok else palette.accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
             }
 
             // Orientation Auto-Align Strip (works in Portrait, Landscape, or ANY angle!)
@@ -587,7 +792,7 @@ private fun ConnectionAndAngleCard(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.clickable(enabled = ui.serverConnected && ui.phoneYawDeg != null) {
                         val yawPayload = ui.phoneYawDeg?.let { """{"yaw_deg":$it}""" } ?: "{}"
-                        SeismicStreamer.postApi(hostIp, "/api/ml/orientation/lock", yawPayload)
+                        SeismicStreamer.postApi(hostIp, "/api/ml/orientation/lock", yawPayload, token = pairToken)
                     }
                 )
             }
@@ -694,6 +899,7 @@ private fun LiveSurfaceCard(
 private fun ColumnScope.CalibrateTabContent(
     ui: ConsoleUiState,
     hostIp: String,
+    pairToken: String,
     setupBanner: String?,
     isPortrait: Boolean,
     palette: StudioPalette,
@@ -728,7 +934,7 @@ private fun ColumnScope.CalibrateTabContent(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
-                            SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""") { _, _ ->
+                            SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""", token = pairToken) { _, _ ->
                                 onBanner("Samples cleared.")
                             }
                         },
@@ -743,7 +949,7 @@ private fun ColumnScope.CalibrateTabContent(
                         enabled = ui.canSaveDesk,
                         onClick = {
                             onBanner("Training desk…")
-                            SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""") { ok, _ ->
+                            SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""", token = pairToken) { ok, _ ->
                                 onBanner(if (ok) "Desk calibrated & angle saved!" else "Need at least 3 taps in 2 zones.")
                             }
                         },
@@ -774,7 +980,7 @@ private fun ColumnScope.CalibrateTabContent(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
-                            SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""") { _, _ ->
+                            SeismicStreamer.postApi(hostIp, "/api/ml/sample/clear", """{"all":true}""", token = pairToken) { _, _ ->
                                 onBanner("Samples cleared.")
                             }
                         },
@@ -788,7 +994,7 @@ private fun ColumnScope.CalibrateTabContent(
                         enabled = ui.canSaveDesk,
                         onClick = {
                             onBanner("Training desk…")
-                            SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""") { ok, _ ->
+                            SeismicStreamer.postApi(hostIp, "/api/ml/train", """{"model_type":"rf"}""", token = pairToken) { ok, _ ->
                                 onBanner(if (ok) "Desk calibrated & angle saved!" else "Need at least 3 taps in 2 zones.")
                             }
                         },
@@ -808,7 +1014,7 @@ private fun ColumnScope.CalibrateTabContent(
                 classes.chunked(2).forEach { pair ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         pair.forEach { (key, title, subtitle) ->
-                            CalibrateClassCard(key, title, subtitle, ui, hostIp, palette, Modifier.weight(1f))
+                            CalibrateClassCard(key, title, subtitle, ui, hostIp, pairToken, palette, Modifier.weight(1f))
                         }
                     }
                 }
@@ -816,7 +1022,7 @@ private fun ColumnScope.CalibrateTabContent(
         } else {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 classes.forEach { (key, title, subtitle) ->
-                    CalibrateClassCard(key, title, subtitle, ui, hostIp, palette, Modifier.weight(1f))
+                    CalibrateClassCard(key, title, subtitle, ui, hostIp, pairToken, palette, Modifier.weight(1f))
                 }
             }
         }
@@ -830,6 +1036,7 @@ private fun CalibrateClassCard(
     subtitle: String,
     ui: ConsoleUiState,
     hostIp: String,
+    pairToken: String,
     palette: StudioPalette,
     modifier: Modifier = Modifier,
 ) {
@@ -860,9 +1067,9 @@ private fun CalibrateClassCard(
         Button(
             onClick = {
                 if (isRec) {
-                    SeismicStreamer.postApi(hostIp, "/api/ml/record/stop")
+                    SeismicStreamer.postApi(hostIp, "/api/ml/record/stop", token = pairToken)
                 } else {
-                    SeismicStreamer.postApi(hostIp, "/api/ml/record/start", """{"label":"$key"}""")
+                    SeismicStreamer.postApi(hostIp, "/api/ml/record/start", """{"label":"$key"}""", token = pairToken)
                 }
             },
             modifier = Modifier.fillMaxWidth().height(36.dp),
@@ -873,6 +1080,97 @@ private fun CalibrateClassCard(
             contentPadding = PaddingValues(0.dp)
         ) {
             Text(if (isRec) "STOP" else "RECORD", color = if (isRec) Color.White else palette.surface, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun PairPinDialog(
+    target: DiscoveredComputer,
+    deviceId: String,
+    deviceName: String,
+    palette: StudioPalette,
+    onPaired: (PairResult) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var pin by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Pair with ${target.hostName}", color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                "Enter the 4-digit PIN shown in Seismic Desk on ${target.hostName} (${target.hostIp}). You only need to do this once.",
+                color = palette.muted,
+                fontSize = 12.sp
+            )
+
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { next ->
+                    if (next.length <= 4 && next.all { it.isDigit() }) {
+                        pin = next
+                        errorMsg = null
+                    }
+                },
+                singleLine = true,
+                placeholder = { Text("4-digit PIN (e.g. 4829)", fontSize = 13.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = LocalTextStyle.current.copy(
+                    color = palette.ink,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+
+            if (errorMsg != null) {
+                Text(errorMsg!!, color = palette.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(9.dp)
+                ) {
+                    Text("Cancel", color = palette.ink, fontSize = 12.sp)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    enabled = !busy && pin.length == 4,
+                    onClick = {
+                        busy = true
+                        errorMsg = null
+                        SeismicStreamer.pairWithServer(
+                            hostIp = target.hostIp,
+                            pin = pin,
+                            deviceId = deviceId,
+                            deviceName = deviceName,
+                        ) { res ->
+                            busy = false
+                            if (res.ok) {
+                                onPaired(res)
+                            } else {
+                                errorMsg = res.error.ifBlank { "Invalid PIN" }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    shape = RoundedCornerShape(9.dp)
+                ) {
+                    Text(if (busy) "Pairing…" else "Pair Device", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
         }
     }
 }

@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox, ttk
 import winreg
 
 APP_NAME = "Seismic Desk"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 PUBLISHER = "Seismic Desk"
 UNINSTALL_REG = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SeismicDesk"
 STARTUP_REG = r"Software\Microsoft\Windows\CurrentVersion\Run"

@@ -33,6 +33,21 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+data class DiscoveredComputer(
+    val serverId: String,
+    val hostIp: String,
+    val hostName: String,
+    val pairingRequired: Boolean = true,
+)
+
+data class PairResult(
+    val ok: Boolean,
+    val serverId: String = "",
+    val serverName: String = "",
+    val token: String = "",
+    val error: String = "",
+)
+
 data class ConsoleUiState(
     val isStreaming: Boolean = false,
     val imuHz: Int = 0,
@@ -61,6 +76,8 @@ data class ConsoleUiState(
     val phoneYawDeg: Float? = null,
     val deskRefYawDeg: Float? = null,
     val deltaYawDeg: Float = 0f,
+    // Pairing enforcement feedback when server rejects an unpaired connection
+    val pairingRejected: Boolean = false,
 )
 
 /**
@@ -112,15 +129,24 @@ class SeismicStreamer(
 
     @Volatile private var audioWs: WebSocket? = null
     @Volatile private var dashboardWs: WebSocket? = null
+    @Volatile private var activePairToken: String = ""
 
-    fun start(hostIp: String, httpPort: Int = 8000, udpPort: Int = 5555, enableMic: Boolean) {
+    fun start(
+        hostIp: String,
+        httpPort: Int = 8000,
+        udpPort: Int = 5555,
+        enableMic: Boolean,
+        pairToken: String = "",
+    ) {
         if (running.getAndSet(true)) return
 
         targetUdpPort = udpPort
+        activePairToken = pairToken.trim()
         packetsThisSec.set(0)
         _state.update {
             it.copy(
                 isStreaming = true,
+                pairingRejected = false,
                 statusMessage = "Streaming fastest IMU + Dual-Mic to $hostIp…",
                 lastPredictionLabel = "Listening…",
                 lastActionText = "",
@@ -252,18 +278,20 @@ class SeismicStreamer(
                 packetsThisSec.incrementAndGet()
 
                 // Compact native UDP line parsed directly by server/main.py:
-                //   SD,ts,ax,ay,az,gx,gy,gz[,yaw_deg]
+                //   SD,[<token>,]ts,ax,ay,az,gx,gy,gz[,yaw_deg]
+                val tok = activePairToken
+                val prefix = if (tok.isNotEmpty()) "SD,$tok," else "SD,"
                 val line = if (yaw != null) {
                     String.format(
                         Locale.US,
-                        "SD,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f\n",
-                        ts, ax, ay, az, gx, gy, gz, yaw
+                        "%s%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f\n",
+                        prefix, ts, ax, ay, az, gx, gy, gz, yaw
                     )
                 } else {
                     String.format(
                         Locale.US,
-                        "SD,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
-                        ts, ax, ay, az, gx, gy, gz
+                        "%s%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                        prefix, ts, ax, ay, az, gx, gy, gz
                     )
                 }
                 udpExecutor.execute {
@@ -282,8 +310,13 @@ class SeismicStreamer(
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
+    private fun wsQuery(): String {
+        val tok = activePairToken
+        return if (tok.isNotEmpty()) "?token=$tok" else ""
+    }
+
     private fun connectAudioSocket(hostIp: String, httpPort: Int) {
-        val req = Request.Builder().url("ws://$hostIp:$httpPort/ws/audio").build()
+        val req = Request.Builder().url("ws://$hostIp:$httpPort/ws/audio${wsQuery()}").build()
         audioWs = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 _state.update { it.copy(statusMessage = "Audio WS retrying (${t.message ?: "offline"})") }
@@ -292,10 +325,16 @@ class SeismicStreamer(
     }
 
     private fun connectDashboardSocket(hostIp: String, httpPort: Int) {
-        val req = Request.Builder().url("ws://$hostIp:$httpPort/ws/dashboard").build()
+        val req = Request.Builder().url("ws://$hostIp:$httpPort/ws/dashboard${wsQuery()}").build()
         dashboardWs = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                _state.update { it.copy(serverConnected = true, statusMessage = "Connected to Seismic Server ($hostIp)") }
+                _state.update {
+                    it.copy(
+                        serverConnected = true,
+                        pairingRejected = false,
+                        statusMessage = "Connected to Seismic Server ($hostIp)",
+                    )
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -394,7 +433,17 @@ class SeismicStreamer(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                _state.update { it.copy(serverConnected = false) }
+                if (code == 4401) {
+                    _state.update {
+                        it.copy(
+                            serverConnected = false,
+                            pairingRejected = true,
+                            statusMessage = "Pairing required — enter the 4-digit PIN shown on this PC",
+                        )
+                    }
+                } else {
+                    _state.update { it.copy(serverConnected = false) }
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -494,48 +543,113 @@ class SeismicStreamer(
             .readTimeout(5, TimeUnit.SECONDS)
             .build()
 
-        /** Broadcasts a discovery probe on UDP 5556 to auto-find your Windows/Mac server IP! */
-        fun discoverServer(onFound: (hostIp: String, hostName: String) -> Unit) {
+        /**
+         * Broadcasts a discovery probe on UDP 5556 and collects ALL Seismic Desk computers
+         * replying on the same Wi-Fi (so users can pick their own PC without cross-talk!).
+         */
+        fun discoverServers(onComplete: (List<DiscoveredComputer>) -> Unit) {
             Thread {
+                val found = LinkedHashMap<String, DiscoveredComputer>()
                 var sock: DatagramSocket? = null
                 try {
                     sock = DatagramSocket(null).apply {
                         reuseAddress = true
                         broadcast = true
-                        soTimeout = 2500
+                        soTimeout = 450
                         bind(InetSocketAddress(0))
                     }
                     val probe = "SEISMIC_DISCOVER".toByteArray(Charsets.UTF_8)
                     val pkt = DatagramPacket(probe, probe.size, InetAddress.getByName("255.255.255.255"), 5556)
                     sock.send(pkt)
 
+                    val deadline = System.currentTimeMillis() + 1600L
                     val buf = ByteArray(1024)
-                    val resp = DatagramPacket(buf, buf.size)
-                    sock.receive(resp)
-                    val body = String(resp.data, 0, resp.length, Charsets.UTF_8)
-                    val json = JSONObject(body)
-                    if (json.optString("app") == "SeismicDesk") {
-                        val ip = json.optString("host").ifBlank { resp.address.hostAddress ?: "" }
-                        val hostName = json.optString("hostname", "Computer")
-                        if (ip.isNotBlank()) onFound(ip, hostName)
+                    while (System.currentTimeMillis() < deadline) {
+                        try {
+                            val resp = DatagramPacket(buf, buf.size)
+                            sock.receive(resp)
+                            val body = String(resp.data, 0, resp.length, Charsets.UTF_8)
+                            val json = JSONObject(body)
+                            if (json.optString("app") == "SeismicDesk") {
+                                val ip = json.optString("host").ifBlank { resp.address.hostAddress ?: "" }
+                                val hostName = json.optString("hostname", "Computer")
+                                val sid = json.optString("server_id", "").ifBlank { ip }
+                                val reqPair = json.optBoolean("pairing_required", true)
+                                if (ip.isNotBlank()) {
+                                    found[sid] = DiscoveredComputer(sid, ip, hostName, reqPair)
+                                }
+                            }
+                        } catch (_: Exception) {
+                            // Short receive timeout chunk -> continue until 1.6s window ends
+                        }
                     }
                 } catch (_: Exception) {
-                    // Timeout or offline — user can still enter IP manually
+                    // Offline or broadcast blocked
                 } finally {
                     sock?.close()
+                }
+                onComplete(found.values.toList())
+            }.start()
+        }
+
+        /** Pair this phone with a specific PC using the 4-digit PIN displayed on that PC. */
+        fun pairWithServer(
+            hostIp: String,
+            pin: String,
+            deviceId: String,
+            deviceName: String,
+            onResult: (PairResult) -> Unit,
+        ) {
+            Thread {
+                try {
+                    val bodyJson = JSONObject().apply {
+                        put("pin", pin.trim())
+                        put("device_id", deviceId)
+                        put("device_name", deviceName)
+                    }.toString()
+                    val req = Request.Builder()
+                        .url("http://${hostIp.trim()}:8000/api/pair")
+                        .post(bodyJson.toRequestBody(JSON_MEDIA))
+                        .build()
+                    sharedHttp.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string() ?: "{}"
+                        val obj = JSONObject(body)
+                        if (resp.isSuccessful && obj.optBoolean("ok", false)) {
+                            onResult(
+                                PairResult(
+                                    ok = true,
+                                    serverId = obj.optString("server_id", ""),
+                                    serverName = obj.optString("server_name", hostIp),
+                                    token = obj.optString("token", ""),
+                                )
+                            )
+                        } else {
+                            onResult(PairResult(ok = false, error = obj.optString("error", "Pairing failed (HTTP ${resp.code})")))
+                        }
+                    }
+                } catch (e: Exception) {
+                    onResult(PairResult(ok = false, error = e.message ?: "Could not reach computer"))
                 }
             }.start()
         }
 
-        /** Phone-side Desk Setup API helper (Record / Stop / Save & Activate Desk). */
-        fun postApi(hostIp: String, path: String, jsonBody: String = "{}", onResult: ((Boolean, String) -> Unit)? = null) {
+        /** Phone-side API helper (includes X-Seismic-Token for paired device isolation). */
+        fun postApi(
+            hostIp: String,
+            path: String,
+            jsonBody: String = "{}",
+            token: String = "",
+            onResult: ((Boolean, String) -> Unit)? = null,
+        ) {
             Thread {
                 try {
-                    val req = Request.Builder()
+                    val builder = Request.Builder()
                         .url("http://${hostIp.trim()}:8000$path")
                         .post(jsonBody.toRequestBody(JSON_MEDIA))
-                        .build()
-                    sharedHttp.newCall(req).execute().use { resp ->
+                    if (token.isNotBlank()) {
+                        builder.header("X-Seismic-Token", token.trim())
+                    }
+                    sharedHttp.newCall(builder.build()).execute().use { resp ->
                         val body = resp.body?.string() ?: "{}"
                         val ok = resp.isSuccessful && JSONObject(body).optBoolean("ok", true)
                         onResult?.invoke(ok, body)

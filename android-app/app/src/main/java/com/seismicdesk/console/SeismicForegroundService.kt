@@ -43,6 +43,7 @@ class SeismicForegroundService : Service() {
             ACTION_START -> {
                 val hostIp = intent.getStringExtra(EXTRA_HOST_IP) ?: "192.168.0.8"
                 val enableMic = intent.getBooleanExtra(EXTRA_ENABLE_MIC, true)
+                val pairToken = intent.getStringExtra(EXTRA_PAIR_TOKEN) ?: ""
 
                 val notification = buildNotification("Streaming IMU + Dual-Mic to $hostIp")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -56,7 +57,7 @@ class SeismicForegroundService : Service() {
                 }
 
                 acquireLocks()
-                streamer?.start(hostIp = hostIp, enableMic = enableMic)
+                streamer?.start(hostIp = hostIp, enableMic = enableMic, pairToken = pairToken)
             }
         }
         return START_STICKY
@@ -158,17 +159,19 @@ class SeismicForegroundService : Service() {
         const val ACTION_STOP = "com.seismicdesk.console.ACTION_STOP"
         const val EXTRA_HOST_IP = "extra_host_ip"
         const val EXTRA_ENABLE_MIC = "extra_enable_mic"
+        const val EXTRA_PAIR_TOKEN = "extra_pair_token"
         private const val CHANNEL_ID = "seismic_desk_stream"
         private const val NOTIFICATION_ID = 1001
 
         private val _sharedState = MutableStateFlow(ConsoleUiState())
         val state: StateFlow<ConsoleUiState> = _sharedState.asStateFlow()
 
-        fun startService(context: Context, hostIp: String, enableMic: Boolean) {
+        fun startService(context: Context, hostIp: String, enableMic: Boolean, pairToken: String = "") {
             val intent = Intent(context, SeismicForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_HOST_IP, hostIp)
                 putExtra(EXTRA_ENABLE_MIC, enableMic)
+                putExtra(EXTRA_PAIR_TOKEN, pairToken)
             }
             context.startForegroundService(intent)
         }

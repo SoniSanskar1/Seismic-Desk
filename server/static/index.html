@@ -82,6 +82,7 @@
         <span class="status-chip mono" id="chipDeskStatus">Home Desk • Not Calibrated</span>
         <span class="status-chip mono" id="chipAngle" title="Phone angle on desk vs saved training angle">Angle: —</span>
         <button id="btnLockAngle" class="btn btn-small btn-ghost" title="Save current phone angle for this desk without clearing recorded taps">Lock Angle</button>
+        <button id="btnPairModal" class="btn btn-small" title="Pair your phone with this computer (Wi-Fi isolation)">PIN: ----</button>
         <span class="status-chip mono" id="lanIpChip">IP: …</span>
         <button id="btnMicFusion" class="btn btn-small btn-ghost">Laptop Mic</button>
         <button id="btnQuickTare" class="btn btn-small btn-ghost">Zero Flat</button>
@@ -378,6 +379,34 @@
     </main>
   </div>
 
+  <!-- Multi-Device Wi-Fi Pairing Modal -->
+  <div class="modal-backdrop hidden" id="pairModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Pair Phone with This PC</h3>
+        <button id="btnClosePairModal" class="btn btn-small btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <p class="sub">Select <strong id="pairServerName">this computer</strong> in the Android app and enter this 4-digit PIN once. Other phones on the same Wi-Fi are blocked automatically.</p>
+
+      <div class="pin-showcase">
+        <span class="pin-digits mono" id="pairPinDigits">----</span>
+        <button id="btnRotatePin" class="btn btn-small btn-ghost">New PIN</button>
+      </div>
+
+      <label class="pair-toggle-row">
+        <input type="checkbox" id="chkRequirePairing" checked />
+        <span><strong>Require Pairing on Wi-Fi</strong> (block unpaired phones)</span>
+      </label>
+
+      <div class="paired-list-wrap">
+        <div class="mini-head"><span>Paired Devices</span><span class="mono muted" id="pairedCountBadge">0 paired</span></div>
+        <div id="pairedDevicesList" class="paired-list">
+          <div class="empty">No phones paired yet.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Clean Minimal Update Modal (Current Version, Available Version, Size, Date ONLY) -->
   <div class="modal-backdrop hidden" id="updateModal">
     <div class="modal-card">
@@ -408,6 +437,6 @@
   <!-- Floating Toasts -->
   <div class="toast-stack" id="toastStack"></div>
 
-  <script src="/static/app.js?v=8.2"></script>
+  <script src="/static/app.js?v=8.3"></script>
 </body>
 </html>

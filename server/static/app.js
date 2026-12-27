@@ -94,6 +94,15 @@ const chipHz = document.getElementById("chipHz");
 const chipDeskStatus = document.getElementById("chipDeskStatus");
 const chipAngle = document.getElementById("chipAngle");
 const btnLockAngle = document.getElementById("btnLockAngle");
+const btnPairModal = document.getElementById("btnPairModal");
+const pairModal = document.getElementById("pairModal");
+const btnClosePairModal = document.getElementById("btnClosePairModal");
+const pairServerName = document.getElementById("pairServerName");
+const pairPinDigits = document.getElementById("pairPinDigits");
+const btnRotatePin = document.getElementById("btnRotatePin");
+const chkRequirePairing = document.getElementById("chkRequirePairing");
+const pairedCountBadge = document.getElementById("pairedCountBadge");
+const pairedDevicesList = document.getElementById("pairedDevicesList");
 const lanIpChip = document.getElementById("lanIpChip");
 const btnMicFusion = document.getElementById("btnMicFusion");
 const btnQuickTare = document.getElementById("btnQuickTare");
@@ -1086,6 +1095,7 @@ function updateStatus(msg) {
   renderMlState(msg.ml);
   renderActionsState(msg.actions);
   if (msg.orientation) renderOrientation(msg.orientation);
+  if (msg.pairing) renderPairingState(msg.pairing);
 }
 
 function connectDashboard() {
@@ -1265,3 +1275,70 @@ btnStartDesktopUpdate.addEventListener("click", async () => {
 
 // Silent background check shortly after launch
 setTimeout(() => checkDesktopUpdate(true), 2500);
+
+// ---------------- Multi-Device Wi-Fi Pairing UI ----------------
+let cachedPairPin = "----";
+
+function renderPairingState(p) {
+  if (!p) return;
+  if (p.pair_pin) cachedPairPin = p.pair_pin;
+  const req = p.require_pairing !== false;
+  const cnt = p.paired_count || 0;
+  pairServerName.textContent = p.server_name || "this computer";
+  pairPinDigits.textContent = cachedPairPin;
+  chkRequirePairing.checked = req;
+  pairedCountBadge.textContent = `${cnt} paired`;
+  btnPairModal.textContent = req ? `PIN: ${cachedPairPin}${cnt ? ` (${cnt})` : ""}` : "Wi-Fi: Open";
+
+  const devs = p.devices || [];
+  if (!devs.length) {
+    pairedDevicesList.innerHTML = `<div class="empty">No phones paired yet. Enter PIN <strong>${cachedPairPin}</strong> in the Android app.</div>`;
+  } else {
+    pairedDevicesList.innerHTML = devs
+      .map(
+        (d) => `
+          <div class="paired-row">
+            <strong>${d.name || "Android Phone"}</strong>
+            <button class="btn btn-small btn-ghost" data-unpair-id="${d.device_id}">Unpair</button>
+          </div>
+        `
+      )
+      .join("");
+    pairedDevicesList.querySelectorAll("[data-unpair-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const res = await postJson("/api/pairing/unpair", { device_id: btn.dataset.unpairId });
+        if (res.pairing) renderPairingState(res.pairing);
+        showToast("Device Unpaired", "Phone removed from this PC", "warn");
+      });
+    });
+  }
+}
+
+async function loadPairingStatus() {
+  try {
+    const res = await fetch("/api/pairing/status");
+    const data = await res.json();
+    if (data.ok && data.pairing) renderPairingState(data.pairing);
+  } catch {}
+}
+loadPairingStatus();
+
+btnPairModal.addEventListener("click", () => {
+  pairModal.classList.remove("hidden");
+  loadPairingStatus();
+});
+btnClosePairModal.addEventListener("click", () => pairModal.classList.add("hidden"));
+pairModal.addEventListener("click", (e) => {
+  if (e.target === pairModal) pairModal.classList.add("hidden");
+});
+btnRotatePin.addEventListener("click", async () => {
+  const res = await postJson("/api/pairing/rotate-pin", {});
+  if (res.pairing) {
+    renderPairingState(res.pairing);
+    showToast("New Pair PIN", res.pairing.pair_pin, "ok");
+  }
+});
+chkRequirePairing.addEventListener("change", async () => {
+  const res = await postJson("/api/pairing/config", { require_pairing: chkRequirePairing.checked });
+  if (res.pairing) renderPairingState(res.pairing);
+});
