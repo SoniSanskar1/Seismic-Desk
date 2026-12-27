@@ -52,18 +52,27 @@ function prettyLabel(lbl) {
 }
 
 // ---------------- DOM ----------------
-const tabs = document.querySelectorAll(".tab");
+const navItems = document.querySelectorAll(".nav-item");
 const views = document.querySelectorAll(".view");
+const pageTitle = document.getElementById("pageTitle");
+const navPairedBadge = document.getElementById("navPairedBadge");
+const navUpdateDot = document.getElementById("navUpdateDot");
+const phoneDeviceLabel = document.getElementById("phoneDeviceLabel");
+
+const PAGE_TITLES = {
+  live: "Desk",
+  actions: "Actions",
+  calibrate: "Calibrate",
+  lab: "Signal Lab",
+  devices: "Devices & Pairing",
+  updates: "Software Update",
+};
 
 const pulseDot = document.getElementById("pulseDot");
 const hwSummary = document.getElementById("hwSummary");
 const btnTheme = document.getElementById("btnTheme");
 const themeIcon = document.getElementById("themeIcon");
 const themeLabel = document.getElementById("themeLabel");
-const btnDesktopUpdate = document.getElementById("btnDesktopUpdate");
-const updateBtnLabel = document.getElementById("updateBtnLabel");
-const updateModal = document.getElementById("updateModal");
-const btnCloseUpdateModal = document.getElementById("btnCloseUpdateModal");
 const updCurrentVer = document.getElementById("updCurrentVer");
 const updLatestVer = document.getElementById("updLatestVer");
 const updSize = document.getElementById("updSize");
@@ -102,9 +111,6 @@ const btnSkipPairGate = document.getElementById("btnSkipPairGate");
 
 const chipAngle = document.getElementById("chipAngle");
 const btnLockAngle = document.getElementById("btnLockAngle");
-const btnPairModal = document.getElementById("btnPairModal");
-const pairModal = document.getElementById("pairModal");
-const btnClosePairModal = document.getElementById("btnClosePairModal");
 const pairServerName = document.getElementById("pairServerName");
 const modalCodeInput = document.getElementById("modalCodeInput");
 const btnModalConnect = document.getElementById("btnModalConnect");
@@ -112,7 +118,6 @@ const modalPairStatus = document.getElementById("modalPairStatus");
 const chkRequirePairing = document.getElementById("chkRequirePairing");
 const pairedCountBadge = document.getElementById("pairedCountBadge");
 const pairedDevicesList = document.getElementById("pairedDevicesList");
-const lanIpChip = document.getElementById("lanIpChip");
 const btnMicFusion = document.getElementById("btnMicFusion");
 const btnQuickTare = document.getElementById("btnQuickTare");
 
@@ -234,13 +239,16 @@ btnTheme.addEventListener("click", () => {
   applyTheme(cur === "dark" ? "light" : "dark");
 });
 
-// ---------------- Tabs ----------------
+// ---------------- Sidebar Navigation ----------------
 function switchTab(id) {
-  tabs.forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
+  navItems.forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
   views.forEach((v) => v.classList.toggle("active", v.id === `tab-${id}`));
+  if (pageTitle) pageTitle.textContent = PAGE_TITLES[id] || "Seismic Desk";
+  if (id === "updates") checkDesktopUpdate(false);
+  if (id === "devices") loadPairingStatus();
   requestAnimationFrame(resizeAllCanvases);
 }
-tabs.forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+navItems.forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 
 // ---------------- Toasts & Sound Chime ----------------
 function showToast(title, sub = "", kind = "default") {
@@ -316,10 +324,9 @@ async function loadNetworkInfo() {
     const res = await fetch("/api/network-info");
     const info = await res.json();
     detectedLanIp = info.lan_ip;
-    lanIpChip.textContent = `IP: ${info.lan_ip}`;
-    nativeIpDisplay.textContent = info.lan_ip;
+    if (nativeIpDisplay) nativeIpDisplay.textContent = info.lan_ip;
   } catch {
-    lanIpChip.textContent = "IP: offline";
+    if (nativeIpDisplay) nativeIpDisplay.textContent = "offline";
   }
 }
 loadNetworkInfo();
@@ -1188,11 +1195,11 @@ function renderLoop() {
 connectDashboard();
 requestAnimationFrame(renderLoop);
 
-// ---------------- Desktop In-App Updater (Minimal Clean Modal) ----------------
+// ---------------- Desktop In-App Updater (Dedicated Sidebar Page) ----------------
 let updatePollTimer = null;
 let latestUpdateData = null;
 
-function renderUpdateModal(data) {
+function renderUpdatePage(data) {
   if (!data) return;
   latestUpdateData = data;
   const rel = data.release;
@@ -1201,8 +1208,8 @@ function renderUpdateModal(data) {
     updLatestVer.textContent = rel.update_available ? `v${rel.latest_version}` : `v${rel.latest_version} (Up to date)`;
     updSize.textContent = rel.size_mb ? `${rel.size_mb} MB` : "—";
     updDate.textContent = rel.published_date || "—";
-    btnDesktopUpdate.classList.toggle("has-update", !!rel.update_available);
-    updateBtnLabel.textContent = rel.update_available ? `v${rel.latest_version}` : "Update";
+    // Keep the sidebar label permanently as "Update" — only show a small indicator dot when newer!
+    if (navUpdateDot) navUpdateDot.classList.toggle("hidden", !rel.update_available);
   } else {
     updLatestVer.textContent = "—";
     updSize.textContent = "—";
@@ -1236,44 +1243,35 @@ function renderUpdateModal(data) {
 
 async function checkDesktopUpdate(silent = false) {
   if (!silent) {
-    renderUpdateModal({ ...(latestUpdateData || {}), state: "checking", message: "Checking for updates…", error: null });
+    renderUpdatePage({ ...(latestUpdateData || {}), state: "checking", message: "Checking for updates…", error: null });
   }
   try {
     const res = await fetch("/api/updater/check");
     const data = await res.json();
-    renderUpdateModal(data);
+    renderUpdatePage(data);
   } catch (err) {
     if (!silent) {
-      renderUpdateModal({ ...(latestUpdateData || {}), state: "error", error: "Could not reach GitHub Releases." });
+      renderUpdatePage({ ...(latestUpdateData || {}), state: "error", error: "Could not reach GitHub Releases." });
     }
   }
 }
 
-btnDesktopUpdate.addEventListener("click", () => {
-  updateModal.classList.remove("hidden");
-  checkDesktopUpdate(false);
-});
-btnCloseUpdateModal.addEventListener("click", () => updateModal.classList.add("hidden"));
-updateModal.addEventListener("click", (e) => {
-  if (e.target === updateModal) updateModal.classList.add("hidden");
-});
 btnRecheckUpdate.addEventListener("click", () => checkDesktopUpdate(false));
 
 btnStartDesktopUpdate.addEventListener("click", async () => {
   const res = await postJson("/api/updater/install", {});
-  renderUpdateModal(res);
+  renderUpdatePage(res);
   if (updatePollTimer) clearInterval(updatePollTimer);
   updatePollTimer = setInterval(async () => {
     try {
       const r = await fetch("/api/updater/status");
       const st = await r.json();
-      renderUpdateModal(st);
+      renderUpdatePage(st);
       if (st.state === "error" || st.state === "ready") {
         clearInterval(updatePollTimer);
         updatePollTimer = null;
       }
     } catch {
-      // Server stopped while installing the new version -> wait and reload when back!
       clearInterval(updatePollTimer);
       updatePollTimer = null;
       updStatusText.textContent = "Restarting Seismic Desk with the new version…";
@@ -1282,10 +1280,10 @@ btnStartDesktopUpdate.addEventListener("click", async () => {
   }, 350);
 });
 
-// Silent background check shortly after launch
+// Silent background check shortly after launch (lights up subtle dot on Sidebar -> Update if newer)
 setTimeout(() => checkDesktopUpdate(true), 2500);
 
-// ---------------- Multi-Device Wi-Fi Pairing UI (Full-Screen Gate + Modal) ----------------
+// ---------------- Multi-Device Wi-Fi Pairing UI (Full-Screen Gate + Devices Page) ----------------
 let pairGateDismissed = false;
 
 function formatPairCodeInput(inputEl) {
@@ -1314,11 +1312,8 @@ function renderPairingState(p) {
   gatePcName.textContent = `PC: ${p.server_name || "Seismic Desk"}`;
   chkRequirePairing.checked = req;
   pairedCountBadge.textContent = `${cnt} paired`;
-  if (cnt > 0) {
-    btnPairModal.textContent = `Paired: ${devs[0]?.name || `${cnt} device`}`;
-  } else {
-    btnPairModal.textContent = req ? "Pair Phone" : "Wi-Fi: Open";
-  }
+  if (navPairedBadge) navPairedBadge.textContent = `${cnt}`;
+  if (phoneDeviceLabel) phoneDeviceLabel.textContent = devs[0]?.name || "Android Phone";
 
   updatePairGateVisibility(p);
 
@@ -1341,7 +1336,6 @@ function renderPairingState(p) {
         if (res.pairing) {
           if ((res.pairing.paired_count || 0) === 0) pairGateDismissed = false;
           renderPairingState(res.pairing);
-          pairModal.classList.add("hidden");
         }
         showToast("Device Unpaired", "Phone removed from this PC", "warn");
       });
@@ -1349,7 +1343,7 @@ function renderPairingState(p) {
   }
 }
 
-async function claimPhoneByCode(inputEl, btnEl, statusEl, closeModalOnOk = false) {
+async function claimPhoneByCode(inputEl, btnEl, statusEl) {
   const code = inputEl.value.trim();
   if (code.replace(/-/g, "").length !== 8) {
     statusEl.className = statusEl === gateStatusText ? "pair-gate-status err" : "update-status-line err";
@@ -1369,7 +1363,6 @@ async function claimPhoneByCode(inputEl, btnEl, statusEl, closeModalOnOk = false
       statusEl.className = statusEl === gateStatusText ? "pair-gate-status ok" : "update-status-line ok";
       statusEl.textContent = `Connected to ${res.device_name}!`;
       if (res.pairing) renderPairingState(res.pairing);
-      if (closeModalOnOk) pairModal.classList.add("hidden");
       showToast("Phone Paired", `${res.device_name} is now linked to this PC`, "ok");
     } else {
       statusEl.className = statusEl === gateStatusText ? "pair-gate-status err" : "update-status-line err";
@@ -1384,9 +1377,9 @@ async function claimPhoneByCode(inputEl, btnEl, statusEl, closeModalOnOk = false
   }
 }
 
-btnGateConnect.addEventListener("click", () => claimPhoneByCode(gateCodeInput, btnGateConnect, gateStatusText, false));
+btnGateConnect.addEventListener("click", () => claimPhoneByCode(gateCodeInput, btnGateConnect, gateStatusText));
 gateCodeInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") claimPhoneByCode(gateCodeInput, btnGateConnect, gateStatusText, false);
+  if (e.key === "Enter") claimPhoneByCode(gateCodeInput, btnGateConnect, gateStatusText);
 });
 btnSkipPairGate.addEventListener("click", () => {
   pairGateDismissed = true;
@@ -1395,9 +1388,9 @@ btnSkipPairGate.addEventListener("click", () => {
   requestAnimationFrame(resizeAllCanvases);
 });
 
-btnModalConnect.addEventListener("click", () => claimPhoneByCode(modalCodeInput, btnModalConnect, modalPairStatus, true));
+btnModalConnect.addEventListener("click", () => claimPhoneByCode(modalCodeInput, btnModalConnect, modalPairStatus));
 modalCodeInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") claimPhoneByCode(modalCodeInput, btnModalConnect, modalPairStatus, true);
+  if (e.key === "Enter") claimPhoneByCode(modalCodeInput, btnModalConnect, modalPairStatus);
 });
 
 async function loadPairingStatus() {
@@ -1409,16 +1402,6 @@ async function loadPairingStatus() {
 }
 loadPairingStatus();
 
-btnPairModal.addEventListener("click", () => {
-  modalPairStatus.textContent = "";
-  pairModal.classList.remove("hidden");
-  loadPairingStatus();
-  setTimeout(() => modalCodeInput.focus(), 60);
-});
-btnClosePairModal.addEventListener("click", () => pairModal.classList.add("hidden"));
-pairModal.addEventListener("click", (e) => {
-  if (e.target === pairModal) pairModal.classList.add("hidden");
-});
 chkRequirePairing.addEventListener("change", async () => {
   const res = await postJson("/api/pairing/config", { require_pairing: chkRequirePairing.checked });
   if (res.pairing) renderPairingState(res.pairing);

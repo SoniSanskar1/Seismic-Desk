@@ -122,11 +122,10 @@ Turn any ordinary desk into a smart touch, tap-combo, and knock-controlled surfa
   - **Verified In-App Updater:** Tap **Update** in the app header to check GitHub Releases, verify both the **SHA-256 release checksum** (``SHA256SUMS.txt``) and the **Android Release Signing Certificate**, and install updates directly in-app.
 
 ### Highlights in v$Version
-- **Code-First Dedicated Pairing Screens (Phone & PC):** When unpaired, the Android app opens directly to a clean 8-character Pairing Code screen (``XXXX-XXXX``, carrying your phone's LAN IP + random secret) with zero clutter, and Windows opens to a matching Pairing Code entry screen. Once linked, both apps automatically transition into the full Seismic Desk Console!
-- **True Shared-Wi-Fi Multi-User Isolation:** User A's phone connects exclusively to User A's PC and User B's phone connects exclusively to User B's PC on the same Wi-Fi — all UDP, WebSocket, and API traffic is token-locked per paired device.
-- **Full Portrait & Landscape Android UI + 360-Degree Auto-Alignment:** Place your phone in Portrait, Landscape, 180 deg, or diagonal without retraining.
-- **Zero-Dead-Zone 411 Hz Multi-Tap (1x / 2x / 3x):** Instant ``tap-tap-tap`` detected cleanly from ``85 ms`` to ``400 ms`` spacing.
-- **Windows Setup Wizard + Minimal In-App Updaters:** Pick your install folder via Browse and install SHA-256 verified updates inside both Windows and Android apps.
+- **Native Desktop Left Sidebar UI (Windows & macOS):** Clean fixed sidebar navigation (**Desk**, **Actions**, **Calibrate**, **Signal Lab**, **Devices**, and a dedicated **Update** page that always stays labeled "Update" with a subtle notification dot when a newer version is available).
+- **Android Bottom Icon Navigation Bar + Dedicated Update Page:** Thumb-friendly bottom icon bar in Portrait (and slim left icon rail in Landscape) switching smoothly between **Desk**, **Calibrate**, and **Update & Preferences**, keeping the top bar clean and focused.
+- **Code-First Dedicated Pairing Screens:** Unpaired phones open directly to an 8-character IP-carrying code screen (``XXXX-XXXX``) and Windows opens to a matching code-entry screen — true multi-user isolation on shared Wi-Fi.
+- **Zero-Dead-Zone 411 Hz Multi-Tap (1x / 2x / 3x) + 360-Degree Orientation Auto-Alignment:** Instant ``tap-tap-tap`` and free Portrait/Landscape/any-angle phone placement with zero retraining.
 
 ### Verification (``SHA256SUMS.txt``)
 ``````

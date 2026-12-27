@@ -314,7 +314,7 @@ private fun SeismicConsoleScreen(
         return
     }
 
-    // Screen 2: Full Seismic Desk App (shown automatically once paired with your PC!)
+    // Screen 2: Full Seismic Desk App (Clean Top Bar + Bottom Icon Bar in Portrait / Left Icon Rail in Landscape)
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -322,119 +322,70 @@ private fun SeismicConsoleScreen(
     ) {
         val isPortrait = maxHeight > maxWidth
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(if (isPortrait) 12.dp else 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Adaptive Top Header Bar (1-row in Landscape, clean 2-row in Portrait)
-            Column(
+        val bodyContent: @Composable ColumnScope.() -> Unit = {
+            // Ultra-Clean Top Header Bar (Brand + Hz + Master ACTIONS ON/OFF + START/STOP)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(palette.surface)
                     .border(1.dp, palette.border, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(11.dp)
-                                .clip(CircleShape)
-                                .background(if (ui.isStreaming) palette.ok else palette.muted)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(if (ui.isStreaming) palette.ok else palette.muted)
+                    )
+                    Column {
+                        Text("Seismic Desk", color = palette.ink, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        Text(
+                            text = if (ui.isStreaming) "${ui.imuHz} Hz • ${ui.micMode}" else "Linked to ${activeServerName.ifBlank { "PC" }}",
+                            color = palette.muted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
                         )
-                        Column {
-                            Text("Seismic Desk", color = palette.ink, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                            Text(
-                                text = if (ui.isStreaming) "${ui.imuHz} Hz • ${ui.micMode}" else "Ready on Wi-Fi",
-                                color = palette.muted,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-
-                        if (!isPortrait) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(palette.surfaceAlt)
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                TabPill("Live", activeTab == "live", palette) { activeTab = "live" }
-                                TabPill("Calibrate", activeTab == "setup", palette) { activeTab = "setup" }
-                            }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (!isPortrait) {
-                            HeaderUtilityControls(
-                                ui = ui,
-                                hostIp = hostIp,
-                                pairToken = activePairToken,
-                                availableRelease = availableRelease,
-                                isDark = isDark,
-                                palette = palette,
-                                onOpenUpdate = { showUpdateDialog = true },
-                                onToggleTheme = onToggleTheme,
-                            )
-                        }
-                        Button(
-                            onClick = { toggleStreaming() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (ui.isStreaming) palette.danger else palette.accent
-                            ),
-                            shape = RoundedCornerShape(9.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Text(if (ui.isStreaming) "STOP" else "START", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.sp)
-                        }
                     }
                 }
 
-                if (isPortrait) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (ui.actionsArmed) palette.okBg else palette.surfaceAlt)
+                            .border(1.5.dp, if (ui.actionsArmed) palette.ok else palette.border, RoundedCornerShape(999.dp))
+                            .clickable(enabled = ui.serverConnected) {
+                                SeismicStreamer.postApi(hostIp, "/api/actions/config", """{"armed":${!ui.actionsArmed}}""", token = activePairToken)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(palette.surfaceAlt)
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            TabPill("Live", activeTab == "live", palette) { activeTab = "live" }
-                            TabPill("Calibrate", activeTab == "setup", palette) { activeTab = "setup" }
-                        }
+                        Text(
+                            text = if (ui.actionsArmed) (if (isPortrait) "ON" else "ACTIONS ON") else (if (isPortrait) "OFF" else "ACTIONS OFF"),
+                            color = if (ui.actionsArmed) palette.ok else palette.muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            HeaderUtilityControls(
-                                ui = ui,
-                                hostIp = hostIp,
-                                pairToken = activePairToken,
-                                availableRelease = availableRelease,
-                                isDark = isDark,
-                                palette = palette,
-                                onOpenUpdate = { showUpdateDialog = true },
-                                onToggleTheme = onToggleTheme,
-                                compact = true,
-                            )
-                        }
+                    Button(
+                        onClick = { toggleStreaming() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (ui.isStreaming) palette.danger else palette.accent
+                        ),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(if (ui.isStreaming) "STOP" else "START", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.sp)
                     }
                 }
             }
 
-            // Ignore Actions Sleep Banner (tap RESUME directly or repeat your Ignore Actions combo!)
+            // Ignore Actions Sleep Banner
             if (ui.actionsIgnored) {
                 Row(
                     modifier = Modifier
@@ -468,8 +419,8 @@ private fun SeismicConsoleScreen(
                 }
             }
 
-            if (activeTab == "live") {
-                LiveTabContent(
+            when (activeTab) {
+                "live" -> LiveTabContent(
                     ui = ui,
                     hostIp = hostIp,
                     pairToken = activePairToken,
@@ -484,8 +435,7 @@ private fun SeismicConsoleScreen(
                     onScanClick = { runWifiScan() },
                     onSwitchPc = { clearActivePairing() },
                 )
-            } else {
-                CalibrateTabContent(
+                "setup" -> CalibrateTabContent(
                     ui = ui,
                     hostIp = hostIp,
                     pairToken = activePairToken,
@@ -493,6 +443,55 @@ private fun SeismicConsoleScreen(
                     isPortrait = isPortrait,
                     palette = palette,
                     onBanner = { setupBanner = it }
+                )
+                else -> UpdatesAndSettingsTabContent(
+                    palette = palette,
+                    isDark = isDark,
+                    onToggleTheme = onToggleTheme,
+                    activeServerName = activeServerName,
+                    hostIp = hostIp,
+                    initialRelease = availableRelease,
+                    githubToken = githubToken,
+                    onReleaseFound = { rel -> if (rel.isNewer) availableRelease = rel },
+                    onSwitchPc = { clearActivePairing() },
+                )
+            }
+        }
+
+        if (isPortrait) {
+            // Portrait: Main Workspace + Crisp Bottom Icon Bar
+            Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    content = bodyContent
+                )
+                AndroidBottomNavBar(
+                    activeTab = activeTab,
+                    hasUpdate = availableRelease != null,
+                    palette = palette,
+                    onSelect = { activeTab = it },
+                )
+            }
+        } else {
+            // Landscape: Slim Left Icon Rail + Full-Height Workspace
+            Row(modifier = Modifier.fillMaxSize()) {
+                AndroidLeftNavRail(
+                    activeTab = activeTab,
+                    hasUpdate = availableRelease != null,
+                    palette = palette,
+                    onSelect = { activeTab = it },
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    content = bodyContent
                 )
             }
         }
@@ -1098,20 +1097,25 @@ private fun PhonePairingGateScreen(
             modifier = Modifier.align(Alignment.TopEnd),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(9.dp))
-                    .background(if (availableRelease != null) palette.accent.copy(alpha = 0.14f) else palette.surface)
+                    .background(palette.surface)
                     .border(1.dp, if (availableRelease != null) palette.accent else palette.border, RoundedCornerShape(9.dp))
                     .clickable { onOpenUpdate() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    text = if (availableRelease != null) "↓ v${availableRelease.version}" else "↓ Update",
+                    text = "↓ Update",
                     color = if (availableRelease != null) palette.accent else palette.ink,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
+                if (availableRelease != null) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(palette.accent))
+                }
             }
             Box(
                 modifier = Modifier
@@ -1529,6 +1533,359 @@ private fun UpdateAppDialog(
                             fontSize = 12.sp
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AndroidBottomNavBar(
+    activeTab: String,
+    hasUpdate: Boolean,
+    palette: StudioPalette,
+    onSelect: (String) -> Unit,
+) {
+    val items = listOf(
+        Triple("live", "◈", "Desk"),
+        Triple("setup", "◎", "Calibrate"),
+        Triple("update", "↓", "Update"),
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.surface)
+            .border(1.dp, palette.border)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items.forEach { (id, iconGlyph, label) ->
+            val selected = activeTab == id
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) palette.accent.copy(alpha = 0.12f) else Color.Transparent)
+                    .clickable { onSelect(id) }
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Box {
+                    Text(
+                        text = iconGlyph,
+                        color = if (selected) palette.accent else palette.muted,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (id == "update" && hasUpdate) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 5.dp, y = (-1).dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent)
+                        )
+                    }
+                }
+                Text(
+                    text = label,
+                    color = if (selected) palette.accent else palette.muted,
+                    fontSize = 10.sp,
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AndroidLeftNavRail(
+    activeTab: String,
+    hasUpdate: Boolean,
+    palette: StudioPalette,
+    onSelect: (String) -> Unit,
+) {
+    val items = listOf(
+        Triple("live", "◈", "Desk"),
+        Triple("setup", "◎", "Calibrate"),
+        Triple("update", "↓", "Update"),
+    )
+    Column(
+        modifier = Modifier
+            .width(74.dp)
+            .fillMaxHeight()
+            .background(palette.surface)
+            .border(1.dp, palette.border)
+            .padding(vertical = 12.dp, horizontal = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        items.forEach { (id, iconGlyph, label) ->
+            val selected = activeTab == id
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (selected) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .clickable { onSelect(id) }
+                    .padding(vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box {
+                    Text(
+                        text = iconGlyph,
+                        color = if (selected) palette.accent else palette.muted,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (id == "update" && hasUpdate) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 5.dp, y = (-1).dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent)
+                        )
+                    }
+                }
+                Text(
+                    text = label,
+                    color = if (selected) palette.accent else palette.muted,
+                    fontSize = 9.5.sp,
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.UpdatesAndSettingsTabContent(
+    palette: StudioPalette,
+    isDark: Boolean,
+    onToggleTheme: () -> Unit,
+    activeServerName: String,
+    hostIp: String,
+    initialRelease: ReleaseInfo?,
+    githubToken: String,
+    onReleaseFound: (ReleaseInfo) -> Unit,
+    onSwitchPc: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var statusText by remember { mutableStateOf("Checking for updates…") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var release by remember { mutableStateOf(initialRelease) }
+    var verifiedApk by remember { mutableStateOf<UpdateVerificationResult?>(null) }
+
+    fun runCheck() {
+        checking = true
+        errorText = null
+        statusText = "Checking for updates…"
+        scope.launch {
+            val res = AppUpdater.checkLatestRelease(githubToken.ifBlank { null })
+            checking = false
+            res.onSuccess { rel ->
+                release = rel
+                onReleaseFound(rel)
+                statusText = if (rel.isNewer) "Update available." else "You are on the latest version."
+            }.onFailure { err ->
+                errorText = err.message ?: "Failed to check for updates."
+                statusText = "Check failed"
+            }
+        }
+    }
+
+    fun startDownload(rel: ReleaseInfo) {
+        if (!AppUpdater.canInstallPackages(context)) {
+            statusText = "Enable 'Allow from this source' for Seismic Desk, then tap Install."
+            AppUpdater.openInstallPermissionSettings(context)
+            return
+        }
+        downloading = true
+        errorText = null
+        progress = 0.02f
+        statusText = "Downloading update…"
+        scope.launch {
+            val res = AppUpdater.downloadAndVerifyApk(
+                context = context,
+                release = rel,
+                token = githubToken.ifBlank { null },
+                onProgress = { pct, msg ->
+                    progress = pct
+                    statusText = msg
+                }
+            )
+            downloading = false
+            res.onSuccess { verified ->
+                verifiedApk = verified
+                statusText = "Verified! Launching installer…"
+                AppUpdater.launchApkInstaller(context, verified.apkFile)
+            }.onFailure { err ->
+                errorText = err.message ?: "Verification failed."
+                statusText = "Verification failed"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runCheck()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Software Update Card (Current Version, Available Version, Update Size, Release Date ONLY)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Software Update", color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+
+            val rel = release
+            val sizeText = rel?.let { String.format("%.1f MB", it.apkSizeBytes / (1024.0 * 1024.0)) } ?: "—"
+            val availText = when {
+                rel == null -> "—"
+                rel.isNewer -> "v${rel.version}"
+                else -> "v${rel.version} (Up to date)"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceAlt)
+                    .border(1.dp, if (errorText != null) palette.danger else palette.border, RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                UpdateMetaRow("Current Version", "v${BuildConfig.VERSION_NAME}", palette)
+                UpdateMetaRow("Available Version", availText, palette, highlight = rel?.isNewer == true)
+                UpdateMetaRow("Update Size", sizeText, palette)
+                UpdateMetaRow("Release Date", rel?.publishedDate ?: "—", palette)
+            }
+
+            Text(
+                text = errorText ?: statusText,
+                color = when {
+                    errorText != null -> palette.danger
+                    verifiedApk != null -> palette.ok
+                    else -> palette.muted
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            if (downloading || checking) {
+                LinearProgressIndicator(
+                    progress = { if (checking) 0.35f else progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                    color = palette.accent,
+                    trackColor = palette.border
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                OutlinedButton(
+                    enabled = !checking && !downloading,
+                    onClick = { runCheck() },
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Check Again", color = palette.ink, fontSize = 12.sp)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                if (rel != null) {
+                    Button(
+                        enabled = !checking && !downloading,
+                        onClick = {
+                            if (verifiedApk != null) {
+                                AppUpdater.launchApkInstaller(context, verifiedApk!!.apkFile)
+                            } else {
+                                startDownload(rel)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = if (rel.isNewer) palette.accent else palette.ok),
+                        shape = RoundedCornerShape(9.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                verifiedApk != null -> "Install Verified APK"
+                                rel.isNewer -> "Download & Update"
+                                else -> "Reinstall Verified"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Appearance & Paired PC Card
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(palette.surface)
+                .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Preferences", color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Theme", color = palette.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(if (isDark) "Matte Carbon Dark" else "Warm Alabaster Light", color = palette.muted, fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onToggleTheme,
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(if (isDark) "☀ Switch to Light" else "☾ Switch to Dark", color = palette.ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Paired Computer", color = palette.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("${activeServerName.ifBlank { "PC" }} ($hostIp)", color = palette.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+                OutlinedButton(
+                    onClick = onSwitchPc,
+                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Switch PC", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
