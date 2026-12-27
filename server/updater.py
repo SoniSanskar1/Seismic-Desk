@@ -84,9 +84,65 @@ class DesktopUpdater:
             url,
             headers={
                 "Accept": accept,
+                "Cache-Control": "no-cache",
                 "User-Agent": f"SeismicDesk-Desktop/{APP_VERSION}",
             },
         )
+
+    def _find_best_release(self) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+        """
+        Scan recent GitHub Releases and ALWAYS pick the single highest semantic version
+        containing a valid asset for this OS — guarantees jumping straight from 2–3+ old
+        versions directly to the absolute latest release!
+        """
+        is_win = platform.system() == "Windows"
+        url = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30"
+        with urllib.request.urlopen(self._build_req(url), timeout=15) as resp:
+            releases = json.loads(resp.read().decode("utf-8"))
+
+        if not isinstance(releases, list):
+            releases = []
+
+        best_tuple: tuple[str, dict[str, Any], dict[str, Any], str | None] | None = None
+
+        for rel in releases:
+            if not isinstance(rel, dict):
+                continue
+            if rel.get("draft") or rel.get("prerelease"):
+                continue
+            tag = str(rel.get("tag_name", "")).strip()
+            ver = _normalize_ver(tag)
+            if not ver:
+                continue
+
+            assets = rel.get("assets") or []
+            chosen = None
+            sums_url = None
+            for a in assets:
+                name = str(a.get("name", ""))
+                low = name.lower()
+                if low == "sha256sums.txt":
+                    sums_url = str(a.get("browser_download_url", "")) or None
+                elif is_win and low.endswith(".exe") and "setup" in low:
+                    chosen = a
+                elif not is_win and low.endswith(".zip") and "macos" in low:
+                    chosen = a
+
+            if chosen is None and is_win:
+                for a in assets:
+                    if str(a.get("name", "")).lower().endswith(".exe"):
+                        chosen = a
+                        break
+
+            if chosen is None:
+                continue
+
+            if best_tuple is None or compare_versions(ver, best_tuple[0]) > 0:
+                best_tuple = (ver, rel, chosen, sums_url)
+
+        if best_tuple is None:
+            raise RuntimeError("No published installer release found on GitHub.")
+        return best_tuple[1], best_tuple[2], best_tuple[3]
 
     def _fetch_sha256_from_sums(self, sums_url: str, asset_name: str) -> str | None:
         try:
@@ -110,37 +166,11 @@ class DesktopUpdater:
             self.message = "Checking GitHub Releases…"
 
         try:
-            url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-            with urllib.request.urlopen(self._build_req(url), timeout=15) as resp:
-                rel = json.loads(resp.read().decode("utf-8"))
-
+            rel, chosen, sums_url = self._find_best_release()
             tag = str(rel.get("tag_name", "v0.0.0"))
             latest_ver = _normalize_ver(tag)
             pub_date = format_release_date(str(rel.get("published_at") or rel.get("created_at") or ""))
-            assets = rel.get("assets") or []
-
             is_win = platform.system() == "Windows"
-            chosen = None
-            sums_url = None
-
-            for a in assets:
-                name = str(a.get("name", ""))
-                low = name.lower()
-                if low == "sha256sums.txt":
-                    sums_url = str(a.get("browser_download_url", "")) or None
-                elif is_win and low.endswith(".exe") and "setup" in low:
-                    chosen = a
-                elif not is_win and low.endswith(".zip") and "macos" in low:
-                    chosen = a
-
-            if chosen is None and is_win:
-                for a in assets:
-                    if str(a.get("name", "")).lower().endswith(".exe"):
-                        chosen = a
-                        break
-
-            if chosen is None:
-                raise RuntimeError(f"No installer asset found in release {tag}.")
 
             asset_name = str(chosen.get("name", ""))
             asset_url = str(chosen.get("browser_download_url", ""))
@@ -194,12 +224,13 @@ class DesktopUpdater:
         with self._lock:
             if self.state in ("downloading", "verifying", "installing"):
                 return {"ok": True, **self.status()}
-            info = self.latest_info
 
-        if info is None:
-            res = self.check_latest()
-            if not res.get("ok"):
-                return res
+        # Always refresh right before downloading so even a long-running app jumps
+        # straight to the single highest latest release (never a stale cached version!)
+        res = self.check_latest()
+        if not res.get("ok"):
+            return res
+        with self._lock:
             info = self.latest_info
 
         assert info is not None
@@ -268,11 +299,16 @@ class DesktopUpdater:
             if inst_dir is not None:
                 cmd.extend(["--install-dir", str(inst_dir)])
 
-            # Launch installer detached so it can cleanly stop this process, replace it, and relaunch!
+            # Launch installer detached with a clean environment (strip PyInstaller _MEI/_PYI vars!)
+            clean_env = {
+                k: v for k, v in os.environ.items()
+                if not k.startswith(("_MEI", "_PYI")) and k not in ("TCL_LIBRARY", "TK_LIBRARY")
+            }
             DETACHED = 0x00000008
             CREATE_NEW_PROCESS_GROUP = 0x00000200
             subprocess.Popen(
                 cmd,
+                env=clean_env,
                 creationflags=DETACHED | CREATE_NEW_PROCESS_GROUP,
                 close_fds=True,
             )

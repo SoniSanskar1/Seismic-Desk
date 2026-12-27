@@ -61,6 +61,7 @@ object AppUpdater {
         val builder = Request.Builder()
             .url(url)
             .header("Accept", accept)
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "SeismicDesk-Android/${BuildConfig.VERSION_NAME}")
         val cleanToken = token?.trim().orEmpty()
         if (cleanToken.isNotEmpty()) {
@@ -130,30 +131,39 @@ object AppUpdater {
     }
 
     private fun fetchLatestReleaseJson(repo: String, token: String?): JSONObject? {
-        // 1. Try /releases/latest first
+        // Scan up to 30 published releases and ALWAYS select the single highest semantic version
+        // containing an Android APK — guarantees jumping straight from 2–3+ old versions directly
+        // to the absolute latest version!
+        http.newCall(buildRequest("https://api.github.com/repos/$repo/releases?per_page=30", token)).execute().use { resp ->
+            if (resp.code == 401 || resp.code == 403) {
+                error("GitHub API access denied (${resp.code}). Check token or rate limit.")
+            }
+            if (resp.isSuccessful) {
+                val arr = JSONArray(resp.body?.string().orEmpty())
+                var bestObj: JSONObject? = null
+                var bestVer: String? = null
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) continue
+                    if (!hasApkAsset(obj)) continue
+                    val ver = normalizeVersion(obj.optString("tag_name", ""))
+                    if (ver.isBlank()) continue
+                    if (bestVer == null || compareVersions(ver, bestVer) > 0) {
+                        bestVer = ver
+                        bestObj = obj
+                    }
+                }
+                if (bestObj != null) return bestObj
+            }
+        }
+
+        // Fallback to /releases/latest if list endpoint returned nothing
         http.newCall(buildRequest("https://api.github.com/repos/$repo/releases/latest", token)).execute().use { resp ->
             if (resp.isSuccessful) {
                 val body = resp.body?.string().orEmpty()
                 if (body.isNotBlank()) {
                     val obj = JSONObject(body)
                     if (hasApkAsset(obj)) return obj
-                }
-            } else if (resp.code == 401 || resp.code == 403) {
-                error("GitHub API access denied (${resp.code}). Check token or rate limit.")
-            }
-        }
-
-        // 2. Fallback to /releases list (finds latest non-draft release containing an APK)
-        http.newCall(buildRequest("https://api.github.com/repos/$repo/releases?per_page=10", token)).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                if (resp.code == 404) return null
-                error("GitHub API error HTTP ${resp.code}")
-            }
-            val arr = JSONArray(resp.body?.string().orEmpty())
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                if (!obj.optBoolean("draft", false) && hasApkAsset(obj)) {
-                    return obj
                 }
             }
         }

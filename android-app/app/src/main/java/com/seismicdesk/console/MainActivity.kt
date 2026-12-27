@@ -1407,15 +1407,8 @@ private fun UpdateAppDialog(
     }
 
     LaunchedEffect(Unit) {
-        if (release == null) {
-            runCheck()
-        } else {
-            statusText = if (release!!.isNewer) {
-                "Update available: v${release!!.version} (${release!!.apkName})"
-            } else {
-                "You are on the latest version (v${BuildConfig.VERSION_NAME})."
-            }
-        }
+        // Always refresh from GitHub when opening the Update dialog so we never install a stale cached version
+        runCheck()
     }
 
     Dialog(onDismissRequest = { if (!downloading) onDismiss() }) {
